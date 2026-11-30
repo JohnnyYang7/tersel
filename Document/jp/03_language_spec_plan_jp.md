@@ -104,8 +104,8 @@
 ## 6. フェーズ別実装計画（ロードマップ）
 
 * **Phase 1（v0.4 — 完了）**: ヘッダ分割、AOT `Float` 許容誤差修正、`do`/`val`/`var`/`when`/`guard`/`cond`、`for`/`forr`/`break`/`continue`、複合代入、ビット演算、`min`/`max`/`sqrt`、`StrBuf`/`fmt`、`tersel fmt`、フラット C++ 文出力。
-* **Phase 2（v0.5）**: 固定幅型、`Vec<T>`, `Arr<T,N>`, `Slice<T>`, `struct`/`enum`/`Tuple`, `Map`/`Set` + `madd`, `Opt`/`Res`/`?`, `match`, `defer`, `prop`, `tersel patch`, VM `rc==1` CoW 最適化。
-* **Phase 3（v0.6）**: 単相化ジェネリクス、`|>` ストリーム融合、`scan_lines`/`fields`, 線形正規表現 `re_*`、`Bytes` バイナリ操作、`!(fs)` I/O、`use` モジュール。
+* **Phase 2（v0.5 — 完了）**: 固定幅型、`Vec<T>`, `Arr<T,N>`, `Slice<T>`, `struct`/`enum`/`Tuple`, `Map`/`Set` + `madd`, `Opt`/`Res`/`?`, `match`, `defer`, `prop`, `tersel patch`, VM `rc==1` CoW 最適化。（[第4回レポート](04_phase2_3_v06_jp.md)）
+* **Phase 3（v0.6 — 完了）**: 単相化ジェネリクス、`|>` ストリーム融合、`scan_lines`/`fields`, 線形正規表現 `re_*`、`Bytes` バイナリ操作、`!(fs)` I/O、`use` モジュール。（[第4回レポート](04_phase2_3_v06_jp.md)）
 * **Phase 4（v1.0）**: `!(mut)` 分離、マルチコア `par_*`、`Tensor<T>` SIMD/NPU オフロード、バイナリ AST（`.tslb`）。
 
 ---

@@ -97,25 +97,32 @@ AILANG_MEM_STATS=1 ./tersel run examples/pi_10000_v04.ail
 # Compile ahead-of-time to a native executable
 ./tersel build examples/pi_10000_v04.ail pi_10000_v04
 ./pi_10000_v04
+
+# Run Phase 2 (v0.5) & Phase 3 (v0.6) feature suites (VM & AOT)
+./tersel run examples/test_v05_phase2.ail
+./tersel run examples/test_v06_phase3.ail
+
+# Patch a single function and re-validate + normalize the module
+./tersel patch <file> <fn_name> <patch_file_or_sexpr>
 ```
 
 ---
 
 ## Repository Layout
 
-- [SPEC.md](SPEC.md) — Tersel v0.4 language specification ([日本語](Document/jp/SPEC_jp.md))
+- [SPEC.md](SPEC.md) — Tersel v0.4–v0.6 language specification ([日本語](Document/jp/SPEC_jp.md))
 - [AGENTS.md](AGENTS.md) — Project design principles & development guidelines ([日本語](Document/jp/AGENTS_JP.md))
 - [cpp/](cpp/) — C++17 reference implementation (`ast.hpp`, `parser.hpp`, `typecheck.hpp`, `vm.hpp`, `codegen.hpp`, `ailang.cpp`)
-- [examples/](examples/) — Sample programs and benchmarks (`.ail`, `.ail.json`, `.py`)
-- [Document/](Document/) — Design notes, benchmark reports, and roadmap (English; Japanese translations in `Document/jp/`)
+- [examples/](examples/) — Sample programs and benchmarks (`test_v04_features.ail`, `test_v05_phase2.ail`, `test_v06_phase3.ail`, `pi_10000_v04.ail`, etc.)
+- [Document/](Document/) — Design notes, benchmark reports (`01`–`04`), and roadmap (English; Japanese translations in `Document/jp/`)
 
 ---
 
 ## Roadmap
 
-- **v0.4 (Current)**: Flat `do`/`var` blocks, `for`/`forr`, `break`/`continue`, `when`/`guard`/`cond`, compound assignments, bitwise ops, `StrBuf`/`fmt`, `tersel fmt`, flat C++ AOT output.
-- **v0.5 (Planned)**: Fixed-width primitives (`i8`–`u64`, `f32`), generic `Vec<T>`, `Map<K,V>`, value `struct`/`enum`, `Opt`/`Res`/`?` error propagation, exhaustive `match`, `prop` property tests, `tersel patch`, RC=1 in-place CoW.
-- **v0.6 (Planned)**: Monomorphized generics, `|>` stream fusion, zero-copy `Slice<T>`/`StrView` line/field scanning, precompiled linear regex, binary `Bytes`.
+- **v0.4 (Completed)**: Flat `do`/`var` blocks, `for`/`forr`, `break`/`continue`, `when`/`guard`/`cond`, compound assignments, bitwise ops, `StrBuf`/`fmt`, `tersel fmt`, flat C++ AOT output.
+- **v0.5 (Completed)**: Fixed-width primitives (`i8`–`u64`, `f32`), generic `Vec<T>`, `Arr<T,N>`, `Map<K,V>`, `Set<T>`, value `struct`/`enum`/`Tuple`, `Opt`/`Res`/`?` error propagation, exhaustive `match`, `defer`, `prop` property tests, `tersel patch`, RC=1 in-place CoW.
+- **v0.6 (Completed — Current)**: Monomorphized generics, `|>` stream fusion, zero-copy `Slice<T>`/`StrView`, `scan_lines`/`fields`/`split`/`join`, regex `re_*`, binary `Bytes` (`pack`/`unpack`), `!(fs)` I/O, `(use ...)` modules. (See [04_phase2_3_v06.md](Document/04_phase2_3_v06.md))
 - **v1.0 (Planned)**: Strict `!(mut)` effect isolation, work-stealing `par_map`/`par_reduce`, `Tensor<T>` SIMD/NPU offload, binary AST (`.tslb`).
 
 ---

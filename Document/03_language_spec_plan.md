@@ -55,14 +55,14 @@ flowchart LR
 * Added `mod`, `do`, `val`/`var`, `void`, `when`, `guard`, `cond`, compound assignments (`=`, `+=`–`^=`), pure-by-default `!(eff)`, 1-token aliases (`i64`, `f64`, `bool`, `str`, `sbuf`, `vec`, `at`, `put`, `len`, `slice`, `cat`), `for`/`forr`/`break`/`continue`, bitwise ops, `min`/`max`/`sqrt`, `StrBuf`/`fmt`, `tersel fmt`, and flat C++ AOT statement emission.
 * Verified on `pi_10000_v04.ail`: **374 tokens** (-37.5% vs v0.3) and **`Str(alloc=9, free=9, leaked=0)`** (-99.8% string allocations).
 
-### Phase 2 (v0.5)
-* Fixed-width primitives (`i8`–`u64`, `f32`), generic `Vec<T>`, `Arr<T,N>`, `Slice<T>`/`strv`, value `struct`/`enum`/`Tuple` (`divmod`), flat hash `Map<K,V>`/`Set<T>` + `madd`.
+### Phase 2 (v0.5 — Completed)
+* Fixed-width primitives (`i8`–`u64`, `f32`), generic `Vec<T>`, `Arr<T,N>`, `Slice<T>`/`strv`, value `struct`/`enum`/`Tuple` (`divmod`), `Map<K,V>`/`Set<T>` + `madd`.
 * `Opt<T>`/`Res<T,E>` + `?`, exhaustive `match`, `defer`, `prop` property tests, `tersel patch`.
-* VM `rc==1` in-place CoW + escape-based RC elision; AOT migration from `shared_ptr` to value/borrow semantics.
+* VM `rc==1` in-place CoW optimization (`with` / `put`); AOT value `struct`/`enum`/`std::optional`/`AilRes` emission. (See [04_phase2_3_v06.md](04_phase2_3_v06.md))
 
-### Phase 3 (v0.6)
-* Monomorphized generics, `|>` stream fusion (`map`/`filter`/`fold`/`sum`/`sort_by` lowered to single loops).
-* `!(fs)` zero-copy `scan_lines`/`fields`, precompiled linear regex `re_*`, binary `Bytes` `pack`/`unpack`, `use` modules.
+### Phase 3 (v0.6 — Completed)
+* Monomorphized generics (`type_params`, `call_t`), `|>` stream fusion (`map`/`filter`/`take`/`fold`/`sum`/`count`/`any`/`all`/`collect`/`each` lowered to single loops).
+* `!(fs)` I/O, `scan_lines`/`fields`/`split`/`join`/`trim`, regex `re_*`, binary `Bytes` `pack`/`unpack`, `hash`, `sort`, `use` modules. (See [04_phase2_3_v06.md](04_phase2_3_v06.md))
 
 ### Phase 4 (v1.0)
 * Strict `!(mut)` / `MutVec<T>` isolation, work-stealing `par_for`/`par_map`/`par_reduce`.
