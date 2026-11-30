@@ -1,0 +1,125 @@
+# Tersel
+
+English | [日本語](Document/jp/README_jp.md)
+
+**A deterministic, token-minimized, statically typed programming language built for AI agents — targeting native C++ speed.**
+
+Tersel (derived from *Terse* + *Expression Language*, prototyped as AILang) is designed from the ground up for LLM code generation, automated self-verification, and zero-overhead execution. Instead of sacrificing semantic structure to assembly-like numbering, Tersel combines **canonical 1-token S-expression syntax**, **pure-by-default effect tracking**, **built-in contracts & unit tests**, a **deterministic reference-counted Bytecode VM**, and a **C++17 AOT compiler**.
+
+---
+
+## Why Tersel?
+
+| Goal | How Tersel Achieves It |
+| :--- | :--- |
+| **Fewer LLM Tokens** | Flat `do`/`var` blocks, 1-token canonical vocabulary (`i64`, `f64`, `str`, `vec`, `at`, `put`, `len`, `fmt`, `+=`), pure-by-default functions, and `tersel fmt` normalization. |
+| **Native Execution Speed** | Ahead-of-time C++17 compilation (`tersel build`) generates flat loops and statements matching hand-written C++ (`-O2`). |
+| **Fast, Leak-Free VM** | 16-byte trivially-copyable `VMVal` stack VM with deterministic reference counting + freelist reuse (`leaked=0`, no GC pauses). |
+| **Built-in Verification** | Strict static types (no implicit coercion, no `null`), explicit effects (`!(io)`), `pre`/`post` contracts, and embedded `(test ...)` cases verified before execution. |
+
+---
+
+## Example: Spigot Pi to 10,000 Digits (`examples/pi_10000_v04.ail`)
+
+Even **including** static types, `pre`/`post` contracts, effect declarations, and unit tests, Tersel v0.4 uses **fewer tokens than plain Python** (logic-only):
+
+```lisp
+(mod pi_10000_v04
+  (fn compute_pi ((digits i64)) str
+    (pre (>= digits 4) (== (% digits 4) 0))
+    (post (== (len result) digits))
+    (do
+      (var n (* (/ digits 4) 14))
+      (var r (vec (+ n 1) 2000))
+      (var e 0)
+      (var out (sbuf))
+      (forr c n 1 -14
+        (var d 0)
+        (forr i c 1 -1
+          (+= d (* (at r i) 10000))
+          (var b (- (* 2 i) 1))
+          (put r i (% d b))
+          (/= d b)
+          (when (> i 1) (*= d (- i 1))))
+        (sb_fmt out "%04d" (+ e (/ d 10000)))
+        (= e (% d 10000)))
+      (sb_str out)))
+
+  (fn main () i64 !(io)
+    (post (== result 10000))
+    (let s (compute_pi 10000)
+      (do
+        (print (fmt "Pi (len={}): {}...{}" (len s) (slice s 0 20) (slice s 9980 10000)))
+        (len s))))
+
+  (test pi_20 (compute_pi 20) "31415926535897932384")
+  (test pi_40 (compute_pi 40) "3141592653589793238462643383279502884197")
+  (entry main))
+```
+
+### Benchmark Highlights (`pi_10000`, ~43.75M inner-loop iterations)
+
+| Format / Runtime | Bytes | Lines | Approx. Tokens | Notes |
+| :--- | :---: | :---: | :---: | :--- |
+| Standard Python (`pi_10000.py`) | 864 | 40 | 384 | Logic only (no contracts/tests); ~4,733 ms |
+| Hand-written C++ (`pi_10000_native.cpp`) | 1,193 | 45 | 486 | Logic only; ~184 ms (`g++ -O2`) |
+| Tersel v0.3 (`pi_10000.compact.ail`) | 1,813 | 48 | 598 | With contracts & tests; VM `Str(alloc=5284, leaked=0)`, AOT ~185 ms |
+| **Tersel v0.4 (`pi_10000_v04.ail`)** | **908** | **31** | **374** | **With contracts & tests (-37.5% tokens); VM `Str(alloc=9, leaked=0)`** |
+
+---
+
+## Quick Start
+
+### Build from Source (Zero External Dependencies)
+
+Requires any C++17 compiler (`g++`, `clang++`, or MSVC).
+
+```bash
+# Linux / macOS / MinGW-w64
+g++ -O2 -std=c++17 cpp/ailang.cpp -o tersel
+```
+
+### Run, Test, Format, and Compile
+
+```bash
+# Static type, effect, and contract validation
+./tersel check examples/test_v04_features.ail
+
+# Run embedded tests and entrypoint on the Bytecode VM
+./tersel run examples/pi_10000_v04.ail
+
+# Print VM deterministic memory statistics
+AILANG_MEM_STATS=1 ./tersel run examples/pi_10000_v04.ail
+
+# Normalize to canonical v0.4 S-expr form
+./tersel fmt examples/pi_10000.compact.ail
+
+# Compile ahead-of-time to a native executable
+./tersel build examples/pi_10000_v04.ail pi_10000_v04
+./pi_10000_v04
+```
+
+---
+
+## Repository Layout
+
+- [SPEC.md](SPEC.md) — Tersel v0.4 language specification ([日本語](Document/jp/SPEC_jp.md))
+- [AGENTS.md](AGENTS.md) — Project design principles & development guidelines ([日本語](Document/jp/AGENTS_JP.md))
+- [cpp/](cpp/) — C++17 reference implementation (`ast.hpp`, `parser.hpp`, `typecheck.hpp`, `vm.hpp`, `codegen.hpp`, `ailang.cpp`)
+- [examples/](examples/) — Sample programs and benchmarks (`.ail`, `.ail.json`, `.py`)
+- [Document/](Document/) — Design notes, benchmark reports, and roadmap (English; Japanese translations in `Document/jp/`)
+
+---
+
+## Roadmap
+
+- **v0.4 (Current)**: Flat `do`/`var` blocks, `for`/`forr`, `break`/`continue`, `when`/`guard`/`cond`, compound assignments, bitwise ops, `StrBuf`/`fmt`, `tersel fmt`, flat C++ AOT output.
+- **v0.5 (Planned)**: Fixed-width primitives (`i8`–`u64`, `f32`), generic `Vec<T>`, `Map<K,V>`, value `struct`/`enum`, `Opt`/`Res`/`?` error propagation, exhaustive `match`, `prop` property tests, `tersel patch`, RC=1 in-place CoW.
+- **v0.6 (Planned)**: Monomorphized generics, `|>` stream fusion, zero-copy `Slice<T>`/`StrView` line/field scanning, precompiled linear regex, binary `Bytes`.
+- **v1.0 (Planned)**: Strict `!(mut)` effect isolation, work-stealing `par_map`/`par_reduce`, `Tensor<T>` SIMD/NPU offload, binary AST (`.tslb`).
+
+---
+
+## License
+
+[MIT License](LICENSE)

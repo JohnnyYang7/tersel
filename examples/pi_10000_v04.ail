@@ -1,0 +1,31 @@
+(mod pi_10000_v04
+  (fn compute_pi ((digits i64)) str
+    (pre (>= digits 4) (== (% digits 4) 0))
+    (post (== (len result) digits))
+    (do
+      (var n (* (/ digits 4) 14))
+      (var r (vec (+ n 1) 2000))
+      (var e 0)
+      (var out (sbuf))
+      (forr c n 1 -14
+        (var d 0)
+        (forr i c 1 -1
+          (+= d (* (at r i) 10000))
+          (var b (- (* 2 i) 1))
+          (put r i (% d b))
+          (/= d b)
+          (when (> i 1) (*= d (- i 1))))
+        (sb_fmt out "%04d" (+ e (/ d 10000)))
+        (= e (% d 10000)))
+      (sb_str out)))
+
+  (fn main () i64 !(io)
+    (post (== result 10000))
+    (let s (compute_pi 10000)
+      (do
+        (print (fmt "Pi (len={}): {}...{}" (len s) (slice s 0 20) (slice s 9980 10000)))
+        (len s))))
+
+  (test pi_20 (compute_pi 20) "31415926535897932384")
+  (test pi_40 (compute_pi 40) "3141592653589793238462643383279502884197")
+  (entry main))

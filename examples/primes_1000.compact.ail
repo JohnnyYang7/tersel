@@ -1,0 +1,48 @@
+(module primes_1000_compact
+  (fn has_divisor ((n Int) (d Int)) Bool (eff)
+    (pre (>= n 2) (>= d 2))
+    (if (> (* d d) n) false
+      (if (== (% n d) 0) true
+        (has_divisor n (+ d 1)))))
+
+  (fn is_prime ((n Int)) Bool (eff)
+    (if (< n 2) false
+      (if (== n 2) true
+        (not (has_divisor n 2)))))
+
+  (fn join_csv ((a Str) (b Str)) Str (eff)
+    (if (== a "") b
+      (if (== b "") a
+        (str_concat a ", " b))))
+
+  (fn primes_range ((low Int) (high Int)) Str (eff)
+    (pre (<= low high))
+    (if (== low high)
+      (if (is_prime low) (int_to_str low) "")
+      (let mid (/ (+ low high) 2)
+        (join_csv (primes_range low mid) (primes_range (+ mid 1) high)))))
+
+  (fn count_primes_range ((low Int) (high Int)) Int (eff)
+    (pre (<= low high))
+    (post (>= result 0))
+    (if (== low high)
+      (if (is_prime low) 1 0)
+      (let mid (/ (+ low high) 2)
+        (+ (count_primes_range low mid) (count_primes_range (+ mid 1) high)))))
+
+  (fn main () Int (eff io)
+    (post (== result 168))
+    (let cnt (count_primes_range 2 1000)
+      (let plist (primes_range 2 1000)
+        (seq
+          (print (str_concat "Primes <= 1000 (count=" (int_to_str cnt) "):"))
+          (print plist)
+          cnt))))
+
+  (test is_prime_1_false (is_prime 1) false)
+  (test is_prime_2_true (is_prime 2) true)
+  (test is_prime_997_true (is_prime 997) true)
+  (test primes_up_to_20 (primes_range 2 20) "2, 3, 5, 7, 11, 13, 17, 19")
+  (test count_primes_100 (count_primes_range 2 100) 25)
+  (test count_primes_1000 (count_primes_range 2 1000) 168)
+  (entry main))

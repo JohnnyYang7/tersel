@@ -1,0 +1,25 @@
+# Build artifacts & binaries
+*.exe
+*.out
+*.o
+*.obj
+*.pdb
+*.ilk
+*.gen.cpp
+build/
+dist/
+out/
+
+# Local compiler environment workarounds
+cpp/winlibs.specs
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+
+# IDE / OS
+.vs/
+.vscode/
+.DS_Store
+Thumbs.db

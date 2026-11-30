@@ -1,0 +1,276 @@
+{
+  "ailang_version": "0.1",
+  "module": "primes_1000",
+  "functions": {
+    "has_divisor": {
+      "params": [
+        {"name": "n", "type": "Int"},
+        {"name": "d", "type": "Int"}
+      ],
+      "returns": "Bool",
+      "effects": [],
+      "pre": [
+        {"op": "gte", "left": {"op": "var", "name": "n"}, "right": {"op": "lit", "type": "Int", "value": 2}},
+        {"op": "gte", "left": {"op": "var", "name": "d"}, "right": {"op": "lit", "type": "Int", "value": 2}}
+      ],
+      "post": [],
+      "body": {
+        "op": "if",
+        "cond": {
+          "op": "gt",
+          "left": {"op": "mul", "left": {"op": "var", "name": "d"}, "right": {"op": "var", "name": "d"}},
+          "right": {"op": "var", "name": "n"}
+        },
+        "then": {"op": "lit", "type": "Bool", "value": false},
+        "else": {
+          "op": "if",
+          "cond": {
+            "op": "eq",
+            "left": {"op": "mod", "left": {"op": "var", "name": "n"}, "right": {"op": "var", "name": "d"}},
+            "right": {"op": "lit", "type": "Int", "value": 0}
+          },
+          "then": {"op": "lit", "type": "Bool", "value": true},
+          "else": {
+            "op": "call",
+            "fn": "has_divisor",
+            "args": [
+              {"op": "var", "name": "n"},
+              {"op": "add", "left": {"op": "var", "name": "d"}, "right": {"op": "lit", "type": "Int", "value": 1}}
+            ]
+          }
+        }
+      }
+    },
+    "is_prime": {
+      "params": [{"name": "n", "type": "Int"}],
+      "returns": "Bool",
+      "effects": [],
+      "pre": [],
+      "post": [],
+      "body": {
+        "op": "if",
+        "cond": {"op": "lt", "left": {"op": "var", "name": "n"}, "right": {"op": "lit", "type": "Int", "value": 2}},
+        "then": {"op": "lit", "type": "Bool", "value": false},
+        "else": {
+          "op": "if",
+          "cond": {"op": "eq", "left": {"op": "var", "name": "n"}, "right": {"op": "lit", "type": "Int", "value": 2}},
+          "then": {"op": "lit", "type": "Bool", "value": true},
+          "else": {
+            "op": "not",
+            "arg": {
+              "op": "call",
+              "fn": "has_divisor",
+              "args": [
+                {"op": "var", "name": "n"},
+                {"op": "lit", "type": "Int", "value": 2}
+              ]
+            }
+          }
+        }
+      }
+    },
+    "join_csv": {
+      "params": [
+        {"name": "a", "type": "Str"},
+        {"name": "b", "type": "Str"}
+      ],
+      "returns": "Str",
+      "effects": [],
+      "pre": [],
+      "post": [],
+      "body": {
+        "op": "if",
+        "cond": {"op": "eq", "left": {"op": "var", "name": "a"}, "right": {"op": "lit", "type": "Str", "value": ""}},
+        "then": {"op": "var", "name": "b"},
+        "else": {
+          "op": "if",
+          "cond": {"op": "eq", "left": {"op": "var", "name": "b"}, "right": {"op": "lit", "type": "Str", "value": ""}},
+          "then": {"op": "var", "name": "a"},
+          "else": {
+            "op": "str_concat",
+            "args": [
+              {"op": "var", "name": "a"},
+              {"op": "lit", "type": "Str", "value": ", "},
+              {"op": "var", "name": "b"}
+            ]
+          }
+        }
+      }
+    },
+    "primes_range": {
+      "params": [
+        {"name": "low", "type": "Int"},
+        {"name": "high", "type": "Int"}
+      ],
+      "returns": "Str",
+      "effects": [],
+      "pre": [
+        {"op": "lte", "left": {"op": "var", "name": "low"}, "right": {"op": "var", "name": "high"}}
+      ],
+      "post": [],
+      "body": {
+        "op": "if",
+        "cond": {"op": "eq", "left": {"op": "var", "name": "low"}, "right": {"op": "var", "name": "high"}},
+        "then": {
+          "op": "if",
+          "cond": {"op": "call", "fn": "is_prime", "args": [{"op": "var", "name": "low"}]},
+          "then": {"op": "int_to_str", "arg": {"op": "var", "name": "low"}},
+          "else": {"op": "lit", "type": "Str", "value": ""}
+        },
+        "else": {
+          "op": "let",
+          "name": "mid",
+          "value": {
+            "op": "div",
+            "left": {"op": "add", "left": {"op": "var", "name": "low"}, "right": {"op": "var", "name": "high"}},
+            "right": {"op": "lit", "type": "Int", "value": 2}
+          },
+          "in": {
+            "op": "call",
+            "fn": "join_csv",
+            "args": [
+              {"op": "call", "fn": "primes_range", "args": [{"op": "var", "name": "low"}, {"op": "var", "name": "mid"}]},
+              {
+                "op": "call",
+                "fn": "primes_range",
+                "args": [
+                  {"op": "add", "left": {"op": "var", "name": "mid"}, "right": {"op": "lit", "type": "Int", "value": 1}},
+                  {"op": "var", "name": "high"}
+                ]
+              }
+            ]
+          }
+        }
+      }
+    },
+    "count_primes_range": {
+      "params": [
+        {"name": "low", "type": "Int"},
+        {"name": "high", "type": "Int"}
+      ],
+      "returns": "Int",
+      "effects": [],
+      "pre": [
+        {"op": "lte", "left": {"op": "var", "name": "low"}, "right": {"op": "var", "name": "high"}}
+      ],
+      "post": [
+        {"op": "gte", "left": {"op": "var", "name": "result"}, "right": {"op": "lit", "type": "Int", "value": 0}}
+      ],
+      "body": {
+        "op": "if",
+        "cond": {"op": "eq", "left": {"op": "var", "name": "low"}, "right": {"op": "var", "name": "high"}},
+        "then": {
+          "op": "if",
+          "cond": {"op": "call", "fn": "is_prime", "args": [{"op": "var", "name": "low"}]},
+          "then": {"op": "lit", "type": "Int", "value": 1},
+          "else": {"op": "lit", "type": "Int", "value": 0}
+        },
+        "else": {
+          "op": "let",
+          "name": "mid",
+          "value": {
+            "op": "div",
+            "left": {"op": "add", "left": {"op": "var", "name": "low"}, "right": {"op": "var", "name": "high"}},
+            "right": {"op": "lit", "type": "Int", "value": 2}
+          },
+          "in": {
+            "op": "add",
+            "left": {"op": "call", "fn": "count_primes_range", "args": [{"op": "var", "name": "low"}, {"op": "var", "name": "mid"}]},
+            "right": {
+              "op": "call",
+              "fn": "count_primes_range",
+              "args": [
+                {"op": "add", "left": {"op": "var", "name": "mid"}, "right": {"op": "lit", "type": "Int", "value": 1}},
+                {"op": "var", "name": "high"}
+              ]
+            }
+          }
+        }
+      }
+    },
+    "main": {
+      "params": [],
+      "returns": "Int",
+      "effects": ["io"],
+      "pre": [],
+      "post": [
+        {"op": "eq", "left": {"op": "var", "name": "result"}, "right": {"op": "lit", "type": "Int", "value": 168}}
+      ],
+      "body": {
+        "op": "let",
+        "name": "cnt",
+        "value": {
+          "op": "call",
+          "fn": "count_primes_range",
+          "args": [{"op": "lit", "type": "Int", "value": 2}, {"op": "lit", "type": "Int", "value": 1000}]
+        },
+        "in": {
+          "op": "let",
+          "name": "plist",
+          "value": {
+            "op": "call",
+            "fn": "primes_range",
+            "args": [{"op": "lit", "type": "Int", "value": 2}, {"op": "lit", "type": "Int", "value": 1000}]
+          },
+          "in": {
+            "op": "seq",
+            "steps": [
+              {
+                "op": "print",
+                "arg": {
+                  "op": "str_concat",
+                  "args": [
+                    {"op": "lit", "type": "Str", "value": "Primes <= 1000 (count="},
+                    {"op": "int_to_str", "arg": {"op": "var", "name": "cnt"}},
+                    {"op": "lit", "type": "Str", "value": "):"}
+                  ]
+                }
+              },
+              {"op": "print", "arg": {"op": "var", "name": "plist"}},
+              {"op": "var", "name": "cnt"}
+            ]
+          }
+        }
+      }
+    }
+  },
+  "tests": [
+    {
+      "name": "is_prime_1_false",
+      "call": "is_prime",
+      "args": [{"op": "lit", "type": "Int", "value": 1}],
+      "expect": {"op": "lit", "type": "Bool", "value": false}
+    },
+    {
+      "name": "is_prime_2_true",
+      "call": "is_prime",
+      "args": [{"op": "lit", "type": "Int", "value": 2}],
+      "expect": {"op": "lit", "type": "Bool", "value": true}
+    },
+    {
+      "name": "is_prime_997_true",
+      "call": "is_prime",
+      "args": [{"op": "lit", "type": "Int", "value": 997}],
+      "expect": {"op": "lit", "type": "Bool", "value": true}
+    },
+    {
+      "name": "primes_up_to_20",
+      "call": "primes_range",
+      "args": [{"op": "lit", "type": "Int", "value": 2}, {"op": "lit", "type": "Int", "value": 20}],
+      "expect": {"op": "lit", "type": "Str", "value": "2, 3, 5, 7, 11, 13, 17, 19"}
+    },
+    {
+      "name": "count_primes_100",
+      "call": "count_primes_range",
+      "args": [{"op": "lit", "type": "Int", "value": 2}, {"op": "lit", "type": "Int", "value": 100}],
+      "expect": {"op": "lit", "type": "Int", "value": 25}
+    },
+    {
+      "name": "count_primes_1000",
+      "call": "count_primes_range",
+      "args": [{"op": "lit", "type": "Int", "value": 2}, {"op": "lit", "type": "Int", "value": 1000}],
+      "expect": {"op": "lit", "type": "Int", "value": 168}
+    }
+  ],
+  "entry": "main"
+}

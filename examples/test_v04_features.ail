@@ -1,0 +1,60 @@
+(mod test_v04_features
+  ; Pure default (no !(eff) needed), do/var/val/guard/when/cond
+  (fn clamp_score ((x i64)) i64
+    (do
+      (guard (>= x 0) 0)
+      (cond
+        ((> x 100) 100)
+        ((>= x 80) (+ x 5))
+        (_ x))))
+
+  ; for / forr / break / continue / compound assignments
+  (fn sum_filtered ((n i64)) i64
+    (do
+      (var acc 0)
+      (for i 0 n
+        (do
+          (when (== (% i 2) 0) (continue))
+          (when (>= i 15) (break))
+          (+= acc i)))
+      acc))
+
+  ; Bitwise ops + min/max
+  (fn bit_mix ((a i64) (b i64)) i64
+    (do
+      (var x (& (| a b) 255))
+      (^= x (<< 1 3))
+      (|= x (>> b 1))
+      (min (max x 0) 255)))
+
+  ; StrBuf + fmt + len
+  (fn build_tag ((k i64) (v f64)) str
+    (do
+      (var sb (sbuf))
+      (sb_push sb "id=")
+      (sb_fmt sb "{:04d}" k)
+      (sb_fmt sb " val={}" v)
+      (sb_str sb)))
+
+  ; Float sqrt + AOT tolerance test
+  (fn hyp ((a f64) (b f64)) f64
+    (sqrt (+ (* a a) (* b b))))
+
+  ; Void function
+  (fn log_msg ((s str)) void !(io)
+    (print (fmt "[LOG] len={} msg={}" (len s) s)))
+
+  (fn main () i64 !(io)
+    (do
+      (log_msg (build_tag 7 3.5))
+      (+ (clamp_score 85) (+ (sum_filtered 20) (bit_mix 12 6)))))
+
+  (test guard_neg (clamp_score -5) 0)
+  (test cond_high (clamp_score 120) 100)
+  (test cond_mid (clamp_score 85) 90)
+  (test loop_sum (sum_filtered 20) 49)
+  (test bit_test (bit_mix 12 6) 7)
+  (test tag_test (build_tag 7 3.5) "id=0007 val=3.5")
+  (test hyp_345 (hyp 3.0 4.0) 5.0)
+  (test hyp_11 (hyp 1.0 1.0) 1.41421356237)
+  (entry main))

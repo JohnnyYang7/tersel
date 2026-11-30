@@ -1,0 +1,161 @@
+{
+  "ailang_version": "0.1",
+  "module": "math_and_text_demo",
+  "functions": {
+    "factorial": {
+      "params": [{"name": "n", "type": "Int"}],
+      "returns": "Int",
+      "effects": [],
+      "pre": [
+        {"op": "gte", "left": {"op": "var", "name": "n"}, "right": {"op": "lit", "type": "Int", "value": 0}}
+      ],
+      "post": [
+        {"op": "gte", "left": {"op": "var", "name": "result"}, "right": {"op": "lit", "type": "Int", "value": 1}}
+      ],
+      "body": {
+        "op": "if",
+        "cond": {"op": "lte", "left": {"op": "var", "name": "n"}, "right": {"op": "lit", "type": "Int", "value": 1}},
+        "then": {"op": "lit", "type": "Int", "value": 1},
+        "else": {
+          "op": "mul",
+          "left": {"op": "var", "name": "n"},
+          "right": {
+            "op": "call",
+            "fn": "factorial",
+            "args": [{"op": "sub", "left": {"op": "var", "name": "n"}, "right": {"op": "lit", "type": "Int", "value": 1}}]
+          }
+        }
+      }
+    },
+    "compound_return": {
+      "params": [
+        {"name": "principal", "type": "Float"},
+        {"name": "rate", "type": "Float"},
+        {"name": "years", "type": "Int"}
+      ],
+      "returns": "Float",
+      "effects": [],
+      "pre": [
+        {"op": "gt", "left": {"op": "var", "name": "principal"}, "right": {"op": "lit", "type": "Float", "value": 0.0}},
+        {"op": "gte", "left": {"op": "var", "name": "rate"}, "right": {"op": "lit", "type": "Float", "value": 0.0}},
+        {"op": "gte", "left": {"op": "var", "name": "years"}, "right": {"op": "lit", "type": "Int", "value": 0}}
+      ],
+      "post": [
+        {"op": "gte", "left": {"op": "var", "name": "result"}, "right": {"op": "var", "name": "principal"}}
+      ],
+      "body": {
+        "op": "let",
+        "name": "factor",
+        "value": {
+          "op": "pow",
+          "left": {"op": "add", "left": {"op": "lit", "type": "Float", "value": 1.0}, "right": {"op": "var", "name": "rate"}},
+          "right": {"op": "to_float", "arg": {"op": "var", "name": "years"}}
+        },
+        "in": {
+          "op": "mul",
+          "left": {"op": "var", "name": "principal"},
+          "right": {"op": "var", "name": "factor"}
+        }
+      }
+    },
+    "format_report": {
+      "params": [
+        {"name": "label", "type": "Str"},
+        {"name": "fact_n", "type": "Int"},
+        {"name": "final_val", "type": "Float"}
+      ],
+      "returns": "Str",
+      "effects": [],
+      "pre": [
+        {"op": "gt", "left": {"op": "str_len", "arg": {"op": "var", "name": "label"}}, "right": {"op": "lit", "type": "Int", "value": 0}}
+      ],
+      "post": [
+        {"op": "str_contains", "str": {"op": "var", "name": "result"}, "sub": {"op": "str_upper", "arg": {"op": "var", "name": "label"}}}
+      ],
+      "body": {
+        "op": "str_concat",
+        "args": [
+          {"op": "str_upper", "arg": {"op": "var", "name": "label"}},
+          {"op": "lit", "type": "Str", "value": " | fact="},
+          {"op": "int_to_str", "arg": {"op": "var", "name": "fact_n"}},
+          {"op": "lit", "type": "Str", "value": " | compound="},
+          {"op": "float_to_str", "arg": {"op": "var", "name": "final_val"}}
+        ]
+      }
+    },
+    "main": {
+      "params": [],
+      "returns": "Str",
+      "effects": ["io"],
+      "pre": [],
+      "post": [],
+      "body": {
+        "op": "let",
+        "name": "f5",
+        "value": {"op": "call", "fn": "factorial", "args": [{"op": "lit", "type": "Int", "value": 5}]},
+        "in": {
+          "op": "let",
+          "name": "c3",
+          "value": {
+            "op": "call",
+            "fn": "compound_return",
+            "args": [
+              {"op": "lit", "type": "Float", "value": 1000.0},
+              {"op": "lit", "type": "Float", "value": 0.05},
+              {"op": "lit", "type": "Int", "value": 3}
+            ]
+          },
+          "in": {
+            "op": "let",
+            "name": "msg",
+            "value": {
+              "op": "call",
+              "fn": "format_report",
+              "args": [
+                {"op": "lit", "type": "Str", "value": "ailang_demo"},
+                {"op": "var", "name": "f5"},
+                {"op": "var", "name": "c3"}
+              ]
+            },
+            "in": {
+              "op": "seq",
+              "steps": [
+                {"op": "print", "arg": {"op": "var", "name": "msg"}},
+                {"op": "var", "name": "msg"}
+              ]
+            }
+          }
+        }
+      }
+    }
+  },
+  "tests": [
+    {
+      "name": "factorial_5",
+      "call": "factorial",
+      "args": [{"op": "lit", "type": "Int", "value": 5}],
+      "expect": {"op": "lit", "type": "Int", "value": 120}
+    },
+    {
+      "name": "compound_3y",
+      "call": "compound_return",
+      "args": [
+        {"op": "lit", "type": "Float", "value": 1000.0},
+        {"op": "lit", "type": "Float", "value": 0.05},
+        {"op": "lit", "type": "Int", "value": 3}
+      ],
+      "expect": {"op": "lit", "type": "Float", "value": 1157.625}
+    },
+    {
+      "name": "format_report_basic",
+      "call": "format_report",
+      "args": [
+        {"op": "lit", "type": "Str", "value": "test"},
+        {"op": "lit", "type": "Int", "value": 6},
+        {"op": "lit", "type": "Float", "value": 10.5}
+      ],
+      "expect": {"op": "lit", "type": "Str", "value": "TEST | fact=6 | compound=10.5"}
+    }
+  ],
+  "entry": "main"
+}

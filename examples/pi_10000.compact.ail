@@ -1,0 +1,48 @@
+(module pi_10000_compact
+  (fn pad4 ((n Int)) Str (eff)
+    (pre (>= n 0) (< n 10000))
+    (post (== (str_len result) 4))
+    (if (< n 10) (str_concat "000" (int_to_str n))
+      (if (< n 100) (str_concat "00" (int_to_str n))
+        (if (< n 1000) (str_concat "0" (int_to_str n))
+          (int_to_str n)))))
+
+  (fn compute_pi ((digits Int)) Str (eff)
+    (pre (>= digits 4) (== (% digits 4) 0))
+    (post (== (str_len result) digits))
+    (let n (* (/ digits 4) 14)
+      (let r (arr_new (+ n 1) 2000)
+        (let e 0
+          (let c n
+            (let out ""
+              (seq
+                (while (> c 0)
+                  (let d 0
+                    (let i c
+                      (seq
+                        (while (> i 0)
+                          (seq
+                            (set d (+ d (* (arr_get r i) 10000)))
+                            (let b (- (* 2 i) 1)
+                              (seq
+                                (arr_set r i (% d b))
+                                (set d (/ d b))
+                                (if (> i 1) (set d (* d (- i 1))) true)
+                                (set i (- i 1))))))
+                        (set out (str_concat out (pad4 (+ e (/ d 10000)))))
+                        (set e (% d 10000))
+                        (set c (- c 14))))))
+                out)))))))
+
+  (fn main () Int (eff io)
+    (post (== result 10000))
+    (let pi_str (compute_pi 10000)
+      (seq
+        (print (str_concat "Pi (len=" (int_to_str (str_len pi_str)) "): " (str_slice pi_str 0 20) "..." (str_slice pi_str 9980 10000)))
+        (str_len pi_str))))
+
+  (test pad4_7 (pad4 7) "0007")
+  (test pad4_42 (pad4 42) "0042")
+  (test pi_20 (compute_pi 20) "31415926535897932384")
+  (test pi_40 (compute_pi 40) "3141592653589793238462643383279502884197")
+  (entry main))
