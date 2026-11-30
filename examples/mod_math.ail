@@ -1,0 +1,7 @@
+(mod mod_math
+  (struct Pair (type_params A B) (first A) (second B))
+
+  (fn id (type_params T) ((x T)) T x)
+
+  (fn square ((x i64)) i64 (* x x))
+)

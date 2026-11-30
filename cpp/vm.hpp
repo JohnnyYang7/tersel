@@ -2,9 +2,13 @@
 // AILang v0.4: Bytecode Compiler & Deterministic Stack VM (VMVal 16 bytes)
 
 #include "ast.hpp"
+#include <algorithm>
 #include <cmath>
+#include <fstream>
 #include <iostream>
 #include <memory>
+#include <random>
+#include <regex>
 #include <sstream>
 
 namespace ailang {
@@ -30,19 +34,39 @@ enum class OpCode : uint8_t {
     ADD_F, SUB_F, MUL_F, DIV_F, POW_F, ABS_F, SQRT_F,
     MIN_I, MAX_I, MIN_F, MAX_F,
     BIT_AND, BIT_OR, BIT_XOR, BIT_NOT, SHL, SHR,
+    WADD_I, WSUB_I, WMUL_I, DIVMOD_I, POPCNT_I, CLZ_I,
+    WRAP_I, WRAP_F,
     INC_LOCAL_I, ADD_LOCAL_STEP_I,
     I_TO_F, F_TO_I,
     EQ_I, NEQ_I, LT_I, LTE_I, GT_I, GTE_I,
     EQ_F, NEQ_F, LT_F, LTE_F, GT_F, GTE_F,
     EQ_S, NEQ_S, LT_S, LTE_S, GT_S, GTE_S,
-    EQ_B, NEQ_B,
+    EQ_B, NEQ_B, EQ_ANY, NEQ_ANY,
     NOT,
     JUMP, JUMP_IF_FALSE, JUMP_IF_FALSE_KEEP, JUMP_IF_TRUE_KEEP,
     STR_CONCAT, STR_LEN, STR_UPPER, STR_LOWER, STR_SLICE, STR_CONTAINS, STR_REPLACE,
     INT_TO_STR, FLOAT_TO_STR,
     SB_NEW, SB_PUSH, SB_PUSH_LIT, SB_PUSH_ARG, SB_STR, SB_MOVE_STR, SB_LEN,
     ARR_NEW, ARR_GET, ARR_SET, ARR_LEN,
+    BUILTIN,
     CALL, PRINT, FAIL_CONTRACT, RETURN
+};
+
+enum class BuiltinId : uint16_t {
+    CLAMP_I, CLAMP_F,
+    SIN_F, COS_F, TAN_F, EXP_F, LOG_F, FLOOR_F, CEIL_F, ROUND_F,
+    TRIM_S,
+    VEC_NEW, VEC_LIT, VEC_PUSH, VEC_POP, VEC_GET, VEC_SET, VEC_LEN,
+    SLICE_OF, STRV_OF, SLICE_GET, SLICE_LEN,
+    OBJ_NEW, OBJ_GET, OBJ_SET_COW,
+    SUM_NEW, SUM_TAG, SUM_FIELD,
+    MAP_NEW, MAP_GET, MAP_PUT, MAP_HAS, MAP_DEL, MAP_MADD, MAP_LEN,
+    SET_NEW, SET_ADD, SET_HAS, SET_DEL, SET_LEN,
+    SCAN_LINES, FIELDS_S, SPLIT_S, JOIN_S,
+    RE_MATCH, RE_FIND, RE_SUB,
+    BYTES_NEW, BYTES_LEN, BYTES_GET, BYTES_SET, PACK_B, UNPACK_B,
+    READ_TEXT, WRITE_TEXT, READ_BYTES, WRITE_BYTES, FILE_EXISTS,
+    HASH_ANY, SORT_VEC
 };
 
 struct Instr {
@@ -51,7 +75,10 @@ struct Instr {
     uint32_t b = 0;
 };
 
-enum class VTag : uint8_t { Int, Float, Bool, Str, IntArr, StrBuf, Void };
+enum class VTag : uint8_t {
+    Int, Float, Bool, Str, IntArr, StrBuf, Void,
+    Vec, Map, Set, Obj, Sum, Slice, Bytes
+};
 struct VMVal {
     VTag tag = VTag::Int;
     union {
@@ -67,6 +94,13 @@ struct VMVal {
     static VMVal make_str(uint32_t id) { VMVal x; x.tag = VTag::Str; x.id = id; return x; }
     static VMVal make_sbuf(uint32_t id) { VMVal x; x.tag = VTag::StrBuf; x.id = id; return x; }
     static VMVal make_arr(uint32_t id) { VMVal x; x.tag = VTag::IntArr; x.id = id; return x; }
+    static VMVal make_vec(uint32_t id) { VMVal x; x.tag = VTag::Vec; x.id = id; return x; }
+    static VMVal make_map(uint32_t id) { VMVal x; x.tag = VTag::Map; x.id = id; return x; }
+    static VMVal make_set(uint32_t id) { VMVal x; x.tag = VTag::Set; x.id = id; return x; }
+    static VMVal make_obj(uint32_t id) { VMVal x; x.tag = VTag::Obj; x.id = id; return x; }
+    static VMVal make_sum(uint32_t id) { VMVal x; x.tag = VTag::Sum; x.id = id; return x; }
+    static VMVal make_slice(uint32_t id) { VMVal x; x.tag = VTag::Slice; x.id = id; return x; }
+    static VMVal make_bytes(uint32_t id) { VMVal x; x.tag = VTag::Bytes; x.id = id; return x; }
     static VMVal make_void() { VMVal x; x.tag = VTag::Void; x.i = 0; return x; }
 };
 static_assert(std::is_trivially_copyable_v<VMVal>, "VMVal must be trivially copyable");
@@ -81,32 +115,64 @@ struct BytecodeFunc {
     std::vector<uint32_t> heap_slots;
 };
 
-struct StrSlot {
-    std::string val;
-    uint32_t rc = 0;
-};
-
-struct ArrSlot {
-    std::vector<int64_t> val;
-    uint32_t rc = 0;
-};
+struct StrSlot { std::string val; uint32_t rc = 0; };
+struct ArrSlot { std::vector<int64_t> val; uint32_t rc = 0; };
+struct VecSlot { std::vector<VMVal> val; uint32_t rc = 0; };
+struct MapSlot { std::vector<std::pair<VMVal, VMVal>> val; uint32_t rc = 0; };
+struct SetSlot { std::vector<VMVal> val; uint32_t rc = 0; };
+struct ObjSlot { std::vector<VMVal> val; uint32_t rc = 0; };
+struct SumSlot { int32_t tag = 0; std::vector<VMVal> val; uint32_t rc = 0; };
+struct SliceSlot { uint32_t target_id = 0; VTag target_tag = VTag::IntArr; size_t start = 0; size_t len = 0; uint32_t rc = 0; };
+struct BytesSlot { std::vector<uint8_t> val; uint32_t rc = 0; };
 
 class BytecodeVM {
     const JsonValue& prog_;
     std::vector<VMVal> constants_;
     std::vector<StrSlot> str_heap_;
     std::vector<ArrSlot> arr_heap_;
-    std::vector<uint32_t> free_strs_;
-    std::vector<uint32_t> free_arrs_;
+    std::vector<VecSlot> vec_heap_;
+    std::vector<MapSlot> map_heap_;
+    std::vector<SetSlot> set_heap_;
+    std::vector<ObjSlot> obj_heap_;
+    std::vector<SumSlot> sum_heap_;
+    std::vector<SliceSlot> slice_heap_;
+    std::vector<BytesSlot> bytes_heap_;
+
+    std::vector<uint32_t> free_strs_, free_arrs_, free_vecs_, free_maps_, free_sets_, free_objs_, free_sums_, free_slices_, free_bytes_;
     size_t live_strs_ = 0, peak_strs_ = 0, alloc_str_cnt_ = 0, free_str_cnt_ = 0;
     size_t live_arrs_ = 0, peak_arrs_ = 0, alloc_arr_cnt_ = 0, free_arr_cnt_ = 0;
+    size_t live_ext_ = 0, alloc_ext_cnt_ = 0, free_ext_cnt_ = 0;
+    size_t cow_inplace_cnt_ = 0, cow_copy_cnt_ = 0;
+
     std::vector<std::string> messages_;
     std::vector<BytecodeFunc> funcs_;
     std::map<std::string, uint32_t> fn_ids_;
     std::map<std::string, std::string> fn_returns_;
+    std::map<std::string, std::string> aliases_;
+    std::map<std::string, std::vector<std::pair<std::string, std::string>>> struct_fields_;
+    std::map<std::string, std::vector<std::pair<std::string, std::vector<std::string>>>> enum_variants_;
     std::vector<VMVal> stack_;
     static constexpr int MAX_DEPTH = 200;
     static constexpr uint32_t PINNED_RC = UINT32_MAX;
+
+    std::string resolve_t(const std::string& raw, int depth = 0) const {
+        if (depth > 16) return raw;
+        std::string t = canonical_type(raw);
+        auto it = aliases_.find(t);
+        if (it != aliases_.end()) return resolve_t(it->second, depth + 1);
+        if (t.size() >= 2 && t.front() == '(' && t.back() == ')') {
+            auto parts = split_type_args(t.substr(1, t.size() - 2));
+            if (parts.empty()) return t;
+            std::string out = "(" + parts[0];
+            for (size_t i = 1; i < parts.size(); ++i) {
+                out += " ";
+                if (parts[0] == "Arr" && i == 2) out += parts[i];
+                else out += resolve_t(parts[i], depth + 1);
+            }
+            return out + ")";
+        }
+        return t;
+    }
 
     uint32_t alloc_str(std::string s, bool pinned = false) {
         uint32_t id;
@@ -144,34 +210,203 @@ class BytecodeVM {
         return id;
     }
 
+    template <typename SlotT, typename... Args>
+    uint32_t alloc_ext(std::vector<SlotT>& heap, std::vector<uint32_t>& freelist, Args&&... args) {
+        uint32_t id;
+        if (!freelist.empty()) {
+            id = freelist.back();
+            freelist.pop_back();
+            heap[id] = SlotT{std::forward<Args>(args)...};
+            heap[id].rc = 1;
+        } else {
+            id = static_cast<uint32_t>(heap.size());
+            heap.push_back(SlotT{std::forward<Args>(args)...});
+            heap[id].rc = 1;
+        }
+        ++live_ext_;
+        ++alloc_ext_cnt_;
+        return id;
+    }
+
     inline void retain(VMVal v) {
-        if (v.tag == VTag::Str || v.tag == VTag::StrBuf) {
-            uint32_t& rc = str_heap_[v.id].rc;
-            if (rc != PINNED_RC) ++rc;
-        } else if (v.tag == VTag::IntArr) {
-            uint32_t& rc = arr_heap_[v.id].rc;
-            if (rc != PINNED_RC) ++rc;
+        switch (v.tag) {
+            case VTag::Str:
+            case VTag::StrBuf:
+                if (str_heap_[v.id].rc != PINNED_RC) ++str_heap_[v.id].rc;
+                break;
+            case VTag::IntArr:
+                if (arr_heap_[v.id].rc != PINNED_RC) ++arr_heap_[v.id].rc;
+                break;
+            case VTag::Vec:    ++vec_heap_[v.id].rc; break;
+            case VTag::Map:    ++map_heap_[v.id].rc; break;
+            case VTag::Set:    ++set_heap_[v.id].rc; break;
+            case VTag::Obj:    ++obj_heap_[v.id].rc; break;
+            case VTag::Sum:    ++sum_heap_[v.id].rc; break;
+            case VTag::Slice:  ++slice_heap_[v.id].rc; break;
+            case VTag::Bytes:  ++bytes_heap_[v.id].rc; break;
+            default: break;
         }
     }
 
     inline void release(VMVal v) {
-        if (v.tag == VTag::Str || v.tag == VTag::StrBuf) {
-            auto& slot = str_heap_[v.id];
-            if (slot.rc != PINNED_RC && --slot.rc == 0) {
-                slot.val.clear();
-                free_strs_.push_back(v.id);
-                --live_strs_;
-                ++free_str_cnt_;
+        switch (v.tag) {
+            case VTag::Str:
+            case VTag::StrBuf: {
+                auto& slot = str_heap_[v.id];
+                if (slot.rc != PINNED_RC && --slot.rc == 0) {
+                    slot.val.clear();
+                    free_strs_.push_back(v.id);
+                    --live_strs_;
+                    ++free_str_cnt_;
+                }
+                break;
             }
-        } else if (v.tag == VTag::IntArr) {
-            auto& slot = arr_heap_[v.id];
-            if (slot.rc != PINNED_RC && --slot.rc == 0) {
-                slot.val.clear();
-                free_arrs_.push_back(v.id);
-                --live_arrs_;
-                ++free_arr_cnt_;
+            case VTag::IntArr: {
+                auto& slot = arr_heap_[v.id];
+                if (slot.rc != PINNED_RC && --slot.rc == 0) {
+                    slot.val.clear();
+                    free_arrs_.push_back(v.id);
+                    --live_arrs_;
+                    ++free_arr_cnt_;
+                }
+                break;
             }
+            case VTag::Vec: {
+                auto& slot = vec_heap_[v.id];
+                if (--slot.rc == 0) {
+                    for (auto& el : slot.val) release(el);
+                    slot.val.clear();
+                    free_vecs_.push_back(v.id);
+                    --live_ext_; ++free_ext_cnt_;
+                }
+                break;
+            }
+            case VTag::Map: {
+                auto& slot = map_heap_[v.id];
+                if (--slot.rc == 0) {
+                    for (auto& kv : slot.val) { release(kv.first); release(kv.second); }
+                    slot.val.clear();
+                    free_maps_.push_back(v.id);
+                    --live_ext_; ++free_ext_cnt_;
+                }
+                break;
+            }
+            case VTag::Set: {
+                auto& slot = set_heap_[v.id];
+                if (--slot.rc == 0) {
+                    for (auto& el : slot.val) release(el);
+                    slot.val.clear();
+                    free_sets_.push_back(v.id);
+                    --live_ext_; ++free_ext_cnt_;
+                }
+                break;
+            }
+            case VTag::Obj: {
+                auto& slot = obj_heap_[v.id];
+                if (--slot.rc == 0) {
+                    for (auto& el : slot.val) release(el);
+                    slot.val.clear();
+                    free_objs_.push_back(v.id);
+                    --live_ext_; ++free_ext_cnt_;
+                }
+                break;
+            }
+            case VTag::Sum: {
+                auto& slot = sum_heap_[v.id];
+                if (--slot.rc == 0) {
+                    for (auto& el : slot.val) release(el);
+                    slot.val.clear();
+                    free_sums_.push_back(v.id);
+                    --live_ext_; ++free_ext_cnt_;
+                }
+                break;
+            }
+            case VTag::Slice: {
+                auto& slot = slice_heap_[v.id];
+                if (--slot.rc == 0) {
+                    VMVal tgt; tgt.tag = slot.target_tag; tgt.id = slot.target_id;
+                    release(tgt);
+                    free_slices_.push_back(v.id);
+                    --live_ext_; ++free_ext_cnt_;
+                }
+                break;
+            }
+            case VTag::Bytes: {
+                auto& slot = bytes_heap_[v.id];
+                if (--slot.rc == 0) {
+                    slot.val.clear();
+                    free_bytes_.push_back(v.id);
+                    --live_ext_; ++free_ext_cnt_;
+                }
+                break;
+            }
+            default: break;
         }
+    }
+
+    bool vmval_eq(VMVal a, VMVal b) const {
+        if (a.tag != b.tag) return false;
+        switch (a.tag) {
+            case VTag::Int: return a.i == b.i;
+            case VTag::Float: return std::abs(a.d - b.d) <= 1e-9;
+            case VTag::Bool: return a.b == b.b;
+            case VTag::Void: return true;
+            case VTag::Str:
+            case VTag::StrBuf: return str_heap_[a.id].val == str_heap_[b.id].val;
+            case VTag::IntArr: return arr_heap_[a.id].val == arr_heap_[b.id].val;
+            case VTag::Bytes: return bytes_heap_[a.id].val == bytes_heap_[b.id].val;
+            case VTag::Vec:
+            case VTag::Obj: {
+                const auto& va = (a.tag == VTag::Vec) ? vec_heap_[a.id].val : obj_heap_[a.id].val;
+                const auto& vb = (b.tag == VTag::Vec) ? vec_heap_[b.id].val : obj_heap_[b.id].val;
+                if (va.size() != vb.size()) return false;
+                for (size_t i = 0; i < va.size(); ++i) if (!vmval_eq(va[i], vb[i])) return false;
+                return true;
+            }
+            case VTag::Sum: {
+                const auto& sa = sum_heap_[a.id];
+                const auto& sb = sum_heap_[b.id];
+                if (sa.tag != sb.tag || sa.val.size() != sb.val.size()) return false;
+                for (size_t i = 0; i < sa.val.size(); ++i) if (!vmval_eq(sa.val[i], sb.val[i])) return false;
+                return true;
+            }
+            default: return a.id == b.id;
+        }
+    }
+
+    std::string vmval_repr(VMVal v) const {
+        switch (v.tag) {
+            case VTag::Int: return std::to_string(v.i);
+            case VTag::Float: { std::ostringstream oss; oss << v.d; return oss.str(); }
+            case VTag::Bool: return v.b ? "True" : "False";
+            case VTag::Str:
+            case VTag::StrBuf: return "'" + str_heap_[v.id].val + "'";
+            case VTag::IntArr: return "IntArr(len=" + std::to_string(arr_heap_[v.id].val.size()) + ")";
+            case VTag::Vec: {
+                std::string s = "[";
+                const auto& vec = vec_heap_[v.id].val;
+                for (size_t i = 0; i < vec.size(); ++i) { if (i > 0) s += ", "; s += vmval_repr(vec[i]); }
+                return s + "]";
+            }
+            case VTag::Obj: {
+                std::string s = "(";
+                const auto& fs = obj_heap_[v.id].val;
+                for (size_t i = 0; i < fs.size(); ++i) { if (i > 0) s += ", "; s += vmval_repr(fs[i]); }
+                return s + ")";
+            }
+            case VTag::Sum: {
+                const auto& sm = sum_heap_[v.id];
+                std::string s = "Tag#" + std::to_string(sm.tag) + "(";
+                for (size_t i = 0; i < sm.val.size(); ++i) { if (i > 0) s += ", "; s += vmval_repr(sm.val[i]); }
+                return s + ")";
+            }
+            case VTag::Map: return "Map(len=" + std::to_string(map_heap_[v.id].val.size()) + ")";
+            case VTag::Set: return "Set(len=" + std::to_string(set_heap_[v.id].val.size()) + ")";
+            case VTag::Slice: return "Slice(len=" + std::to_string(slice_heap_[v.id].len) + ")";
+            case VTag::Bytes: return "Bytes(len=" + std::to_string(bytes_heap_[v.id].val.size()) + ")";
+            case VTag::Void: return "void";
+        }
+        return "?";
     }
 
     uint32_t add_const(VMVal v) {
@@ -193,6 +428,7 @@ class BytecodeVM {
             case VTag::StrBuf: return str_heap_[v.id].val;
             case VTag::IntArr: return std::make_shared<std::vector<int64_t>>(arr_heap_[v.id].val);
             case VTag::Void: return false;
+            default: return false;
         }
         return false;
     }
@@ -215,23 +451,34 @@ class BytecodeVM {
 
     struct CompileCtx {
         BytecodeFunc func;
+        std::string cur_ret_type;
         std::map<std::string, std::pair<uint32_t, std::string>> env;
         std::vector<LoopCtx> loops;
+        std::vector<JsonValue> active_defers;
         uint32_t next_slot = 0;
         int32_t cur_stack = 0;
+
+        static bool is_heap_type(const std::string& type) {
+            return type == "Str" || type == "StrBuf" || type == "IntArr" ||
+                   type == "Bytes" || type == "StrView" ||
+                   (!type.empty() && type[0] == '(') ||
+                   (!is_numeric_type(type) && type != "Bool" && type != "Void");
+        }
 
         uint32_t alloc_slot(const std::string& name, const std::string& type) {
             uint32_t s = next_slot++;
             if (next_slot > func.num_locals) func.num_locals = next_slot;
-            if (type == "Str" || type == "StrBuf" || type == "IntArr") func.heap_slots.push_back(s);
+            if (is_heap_type(type)) func.heap_slots.push_back(s);
             env[name] = {s, type};
             return s;
         }
-        uint32_t alloc_temp_int() {
+        uint32_t alloc_temp_slot(const std::string& type = "Int") {
             uint32_t s = next_slot++;
             if (next_slot > func.num_locals) func.num_locals = next_slot;
+            if (is_heap_type(type)) func.heap_slots.push_back(s);
             return s;
         }
+        uint32_t alloc_temp_int() { return alloc_temp_slot("Int"); }
         static int32_t op_delta(OpCode op, uint32_t a, uint32_t b) {
             switch (op) {
                 case OpCode::LOAD_CONST:
@@ -243,19 +490,22 @@ class BytecodeVM {
                 case OpCode::RETURN:
                 case OpCode::SB_PUSH_ARG: return -1;
                 case OpCode::ADD_I: case OpCode::SUB_I: case OpCode::MUL_I: case OpCode::DIV_I: case OpCode::MOD_I: case OpCode::POW_I:
+                case OpCode::WADD_I: case OpCode::WSUB_I: case OpCode::WMUL_I: case OpCode::DIVMOD_I:
                 case OpCode::ADD_F: case OpCode::SUB_F: case OpCode::MUL_F: case OpCode::DIV_F: case OpCode::POW_F:
                 case OpCode::MIN_I: case OpCode::MAX_I: case OpCode::MIN_F: case OpCode::MAX_F:
                 case OpCode::BIT_AND: case OpCode::BIT_OR: case OpCode::BIT_XOR: case OpCode::SHL: case OpCode::SHR:
                 case OpCode::EQ_I: case OpCode::NEQ_I: case OpCode::LT_I: case OpCode::LTE_I: case OpCode::GT_I: case OpCode::GTE_I:
                 case OpCode::EQ_F: case OpCode::NEQ_F: case OpCode::LT_F: case OpCode::LTE_F: case OpCode::GT_F: case OpCode::GTE_F:
                 case OpCode::EQ_S: case OpCode::NEQ_S: case OpCode::LT_S: case OpCode::LTE_S: case OpCode::GT_S: case OpCode::GTE_S:
-                case OpCode::EQ_B: case OpCode::NEQ_B:
+                case OpCode::EQ_B: case OpCode::NEQ_B: case OpCode::EQ_ANY: case OpCode::NEQ_ANY:
                 case OpCode::STR_CONTAINS: case OpCode::ARR_NEW: case OpCode::ARR_GET: case OpCode::SB_PUSH:
                     return -1;
                 case OpCode::STR_SLICE: case OpCode::STR_REPLACE: case OpCode::ARR_SET:
                     return -2;
                 case OpCode::STR_CONCAT:
                     return 1 - static_cast<int32_t>(a);
+                case OpCode::BUILTIN:
+                    return 1 - static_cast<int32_t>(b);
                 case OpCode::CALL:
                     return 1 - static_cast<int32_t>(b);
                 default:
@@ -286,6 +536,22 @@ class BytecodeVM {
         }
     }
 
+    static uint32_t int_wrap_code(const std::string& t) {
+        if (t == "i8") return 1;
+        if (t == "i16") return 2;
+        if (t == "i32") return 3;
+        if (t == "u8") return 4;
+        if (t == "u16") return 5;
+        if (t == "u32") return 6;
+        return 0;
+    }
+
+    static void emit_wrap_if_needed(const std::string& t, CompileCtx& ctx) {
+        uint32_t wc = int_wrap_code(t);
+        if (wc != 0) ctx.emit(OpCode::WRAP_I, wc);
+        else if (t == "f32") ctx.emit(OpCode::WRAP_F);
+    }
+
     std::string compile_expr(const JsonValue& expr, CompileCtx& ctx) {
         const std::string& op = expr.get("op").as_string();
 
@@ -294,11 +560,11 @@ class BytecodeVM {
             return "Void";
         }
         if (op == "lit") {
-            const std::string t = canonical_type(expr.get("type").as_string());
+            const std::string t = resolve_t(expr.get("type").as_string());
             const auto& v = expr.get("value");
             VMVal val;
-            if (t == "Int") val = VMVal::make_int(v.as_int());
-            else if (t == "Float") val = VMVal::make_float(v.as_double());
+            if (is_int_type(t)) val = VMVal::make_int(wrap_int_to_type(v.as_int(), t));
+            else if (is_float_type(t)) val = VMVal::make_float(wrap_float_to_type(v.as_double(), t));
             else if (t == "Str") val = VMVal::make_str(alloc_str(v.as_string(), true));
             else val = VMVal::make_bool(v.as_bool());
             ctx.emit(OpCode::LOAD_CONST, add_const(val));
@@ -323,6 +589,18 @@ class BytecodeVM {
             else ctx.env.erase(name);
             return rt;
         }
+        if (op == "defer_scope") {
+            ctx.active_defers.push_back(expr.get("defer"));
+            std::string rt = compile_expr(expr.get("body"), ctx);
+            uint32_t tmp = ctx.alloc_temp_slot(rt);
+            ctx.emit(OpCode::STORE_LOCAL, tmp);
+            JsonValue def_expr = ctx.active_defers.back();
+            ctx.active_defers.pop_back();
+            compile_expr(def_expr, ctx);
+            ctx.emit(OpCode::POP);
+            ctx.emit(OpCode::LOAD_LOCAL, tmp);
+            return rt;
+        }
         if (op == "set") {
             const std::string& name = expr.get("name").as_string();
             compile_expr(expr.get("value"), ctx);
@@ -336,7 +614,7 @@ class BytecodeVM {
             const auto& entry = ctx.env.at(name);
             ctx.emit(OpCode::LOAD_LOCAL, entry.first);
             compile_expr(expr.get("value"), ctx);
-            if (entry.second == "Int") {
+            if (is_int_type(entry.second)) {
                 if (kind == "+=") ctx.emit(OpCode::ADD_I);
                 else if (kind == "-=") ctx.emit(OpCode::SUB_I);
                 else if (kind == "*=") ctx.emit(OpCode::MUL_I);
@@ -351,14 +629,23 @@ class BytecodeVM {
                 else if (kind == "*=") ctx.emit(OpCode::MUL_F);
                 else ctx.emit(OpCode::DIV_F);
             }
+            emit_wrap_if_needed(entry.second, ctx);
             ctx.emit(OpCode::STORE_LOCAL, entry.first);
             ctx.emit(OpCode::LOAD_CONST, add_const(VMVal::make_void()));
             return "Void";
         }
+        if (op == "cast") {
+            std::string tt = resolve_t(expr.get("type").as_string());
+            std::string at = compile_expr(expr.get("arg"), ctx);
+            if (is_int_type(at) && is_float_type(tt)) ctx.emit(OpCode::I_TO_F);
+            else if (is_float_type(at) && is_int_type(tt)) ctx.emit(OpCode::F_TO_I);
+            emit_wrap_if_needed(tt, ctx);
+            return tt;
+        }
         if (op == "add" || op == "sub" || op == "mul" || op == "div" || op == "mod" || op == "pow" || op == "min" || op == "max") {
             std::string lt = compile_expr(expr.get("left"), ctx);
             compile_expr(expr.get("right"), ctx);
-            if (lt == "Int") {
+            if (is_int_type(lt)) {
                 if (op == "add") ctx.emit(OpCode::ADD_I);
                 else if (op == "sub") ctx.emit(OpCode::SUB_I);
                 else if (op == "mul") ctx.emit(OpCode::MUL_I);
@@ -367,7 +654,8 @@ class BytecodeVM {
                 else if (op == "pow") ctx.emit(OpCode::POW_I);
                 else if (op == "min") ctx.emit(OpCode::MIN_I);
                 else ctx.emit(OpCode::MAX_I);
-                return "Int";
+                emit_wrap_if_needed(lt, ctx);
+                return lt;
             } else {
                 if (op == "add") ctx.emit(OpCode::ADD_F);
                 else if (op == "sub") ctx.emit(OpCode::SUB_F);
@@ -376,39 +664,85 @@ class BytecodeVM {
                 else if (op == "pow") ctx.emit(OpCode::POW_F);
                 else if (op == "min") ctx.emit(OpCode::MIN_F);
                 else ctx.emit(OpCode::MAX_F);
-                return "Float";
+                emit_wrap_if_needed(lt, ctx);
+                return lt;
             }
         }
+        if (op == "wadd" || op == "wsub" || op == "wmul") {
+            std::string lt = compile_expr(expr.get("left"), ctx);
+            compile_expr(expr.get("right"), ctx);
+            ctx.emit(op == "wadd" ? OpCode::WADD_I : (op == "wsub" ? OpCode::WSUB_I : OpCode::WMUL_I));
+            emit_wrap_if_needed(lt, ctx);
+            return lt;
+        }
+        if (op == "divmod") {
+            std::string lt = compile_expr(expr.get("left"), ctx);
+            compile_expr(expr.get("right"), ctx);
+            ctx.emit(OpCode::DIVMOD_I);
+            return "(Tuple " + lt + " " + lt + ")";
+        }
         if (op == "bit_and" || op == "bit_or" || op == "bit_xor" || op == "shl" || op == "shr") {
-            compile_expr(expr.get("left"), ctx);
+            std::string lt = compile_expr(expr.get("left"), ctx);
             compile_expr(expr.get("right"), ctx);
             if (op == "bit_and") ctx.emit(OpCode::BIT_AND);
             else if (op == "bit_or") ctx.emit(OpCode::BIT_OR);
             else if (op == "bit_xor") ctx.emit(OpCode::BIT_XOR);
             else if (op == "shl") ctx.emit(OpCode::SHL);
             else ctx.emit(OpCode::SHR);
-            return "Int";
+            emit_wrap_if_needed(lt, ctx);
+            return lt;
         }
-        if (op == "bit_not") { compile_expr(expr.get("arg"), ctx); ctx.emit(OpCode::BIT_NOT); return "Int"; }
-        if (op == "abs") {
+        if (op == "bit_not") {
             std::string t = compile_expr(expr.get("arg"), ctx);
-            ctx.emit(t == "Int" ? OpCode::ABS_I : OpCode::ABS_F);
+            ctx.emit(OpCode::BIT_NOT);
+            emit_wrap_if_needed(t, ctx);
             return t;
         }
-        if (op == "sqrt") { compile_expr(expr.get("arg"), ctx); ctx.emit(OpCode::SQRT_F); return "Float"; }
+        if (op == "popcnt") { compile_expr(expr.get("arg"), ctx); ctx.emit(OpCode::POPCNT_I); return "Int"; }
+        if (op == "clz") { compile_expr(expr.get("arg"), ctx); ctx.emit(OpCode::CLZ_I); return "Int"; }
+        if (op == "abs") {
+            std::string t = compile_expr(expr.get("arg"), ctx);
+            ctx.emit(is_int_type(t) ? OpCode::ABS_I : OpCode::ABS_F);
+            return t;
+        }
+        if (op == "clamp") {
+            std::string vt = compile_expr(expr.get("val"), ctx);
+            compile_expr(expr.get("lo"), ctx);
+            compile_expr(expr.get("hi"), ctx);
+            ctx.emit(OpCode::BUILTIN, static_cast<uint32_t>(is_int_type(vt) ? BuiltinId::CLAMP_I : BuiltinId::CLAMP_F), 3);
+            return vt;
+        }
+        if (op == "sqrt" || op == "sin" || op == "cos" || op == "tan" || op == "exp" ||
+            op == "log" || op == "floor" || op == "ceil" || op == "round") {
+            std::string t = compile_expr(expr.get("arg"), ctx);
+            if (op == "sqrt") ctx.emit(OpCode::SQRT_F);
+            else {
+                BuiltinId bid = BuiltinId::SIN_F;
+                if (op == "cos") bid = BuiltinId::COS_F;
+                else if (op == "tan") bid = BuiltinId::TAN_F;
+                else if (op == "exp") bid = BuiltinId::EXP_F;
+                else if (op == "log") bid = BuiltinId::LOG_F;
+                else if (op == "floor") bid = BuiltinId::FLOOR_F;
+                else if (op == "ceil") bid = BuiltinId::CEIL_F;
+                else if (op == "round") bid = BuiltinId::ROUND_F;
+                ctx.emit(OpCode::BUILTIN, static_cast<uint32_t>(bid), 1);
+            }
+            emit_wrap_if_needed(t, ctx);
+            return t;
+        }
         if (op == "to_float") { compile_expr(expr.get("arg"), ctx); ctx.emit(OpCode::I_TO_F); return "Float"; }
         if (op == "to_int") { compile_expr(expr.get("arg"), ctx); ctx.emit(OpCode::F_TO_I); return "Int"; }
         if (op == "eq" || op == "neq" || op == "lt" || op == "lte" || op == "gt" || op == "gte") {
             std::string lt = compile_expr(expr.get("left"), ctx);
             compile_expr(expr.get("right"), ctx);
-            if (lt == "Int") {
+            if (is_int_type(lt)) {
                 if (op == "eq") ctx.emit(OpCode::EQ_I);
                 else if (op == "neq") ctx.emit(OpCode::NEQ_I);
                 else if (op == "lt") ctx.emit(OpCode::LT_I);
                 else if (op == "lte") ctx.emit(OpCode::LTE_I);
                 else if (op == "gt") ctx.emit(OpCode::GT_I);
                 else ctx.emit(OpCode::GTE_I);
-            } else if (lt == "Float") {
+            } else if (is_float_type(lt)) {
                 if (op == "eq") ctx.emit(OpCode::EQ_F);
                 else if (op == "neq") ctx.emit(OpCode::NEQ_F);
                 else if (op == "lt") ctx.emit(OpCode::LT_F);
@@ -422,8 +756,10 @@ class BytecodeVM {
                 else if (op == "lte") ctx.emit(OpCode::LTE_S);
                 else if (op == "gt") ctx.emit(OpCode::GT_S);
                 else ctx.emit(OpCode::GTE_S);
-            } else {
+            } else if (lt == "Bool") {
                 ctx.emit(op == "eq" ? OpCode::EQ_B : OpCode::NEQ_B);
+            } else {
+                ctx.emit(op == "eq" ? OpCode::EQ_ANY : OpCode::NEQ_ANY);
             }
             return "Bool";
         }
@@ -612,9 +948,15 @@ class BytecodeVM {
             std::string t = compile_expr(expr.get("arg"), ctx);
             if (t == "Str") ctx.emit(OpCode::STR_LEN);
             else if (t == "StrBuf") ctx.emit(OpCode::SB_LEN);
-            else ctx.emit(OpCode::ARR_LEN);
+            else if (t == "IntArr") ctx.emit(OpCode::ARR_LEN);
+            else if (t == "Bytes") ctx.emit(OpCode::BUILTIN, static_cast<uint32_t>(BuiltinId::BYTES_LEN), 1);
+            else if (t == "StrView" || is_compound_of(t, "Slice")) ctx.emit(OpCode::BUILTIN, static_cast<uint32_t>(BuiltinId::SLICE_LEN), 1);
+            else if (is_compound_of(t, "Map")) ctx.emit(OpCode::BUILTIN, static_cast<uint32_t>(BuiltinId::MAP_LEN), 1);
+            else if (is_compound_of(t, "Set")) ctx.emit(OpCode::BUILTIN, static_cast<uint32_t>(BuiltinId::SET_LEN), 1);
+            else ctx.emit(OpCode::BUILTIN, static_cast<uint32_t>(BuiltinId::VEC_LEN), 1);
             return "Int";
         }
+        if (op == "trim") { compile_expr(expr.get("arg"), ctx); ctx.emit(OpCode::BUILTIN, static_cast<uint32_t>(BuiltinId::TRIM_S), 1); return "Str"; }
         if (op == "str_len") { compile_expr(expr.get("arg"), ctx); ctx.emit(OpCode::STR_LEN); return "Int"; }
         if (op == "str_upper") { compile_expr(expr.get("arg"), ctx); ctx.emit(OpCode::STR_UPPER); return "Str"; }
         if (op == "str_lower") { compile_expr(expr.get("arg"), ctx); ctx.emit(OpCode::STR_LOWER); return "Str"; }
@@ -647,19 +989,308 @@ class BytecodeVM {
             return "IntArr";
         }
         if (op == "arr_get") {
-            compile_expr(expr.get("arr"), ctx);
+            std::string at = compile_expr(expr.get("arr"), ctx);
             compile_expr(expr.get("idx"), ctx);
-            ctx.emit(OpCode::ARR_GET);
-            return "Int";
+            if (at == "IntArr") { ctx.emit(OpCode::ARR_GET); return "Int"; }
+            if (at == "Bytes") { ctx.emit(OpCode::BUILTIN, static_cast<uint32_t>(BuiltinId::BYTES_GET), 2); return "u8"; }
+            if (at == "StrView" || is_compound_of(at, "Slice")) {
+                ctx.emit(OpCode::BUILTIN, static_cast<uint32_t>(BuiltinId::SLICE_GET), 2);
+                return (at == "StrView") ? "Str" : compound_args(at)[0];
+            }
+            ctx.emit(OpCode::BUILTIN, static_cast<uint32_t>(BuiltinId::VEC_GET), 2);
+            return compound_args(at)[0];
         }
         if (op == "arr_set") {
-            compile_expr(expr.get("arr"), ctx);
+            std::string at = compile_expr(expr.get("arr"), ctx);
             compile_expr(expr.get("idx"), ctx);
             compile_expr(expr.get("val"), ctx);
-            ctx.emit(OpCode::ARR_SET);
+            if (at == "IntArr") ctx.emit(OpCode::ARR_SET);
+            else ctx.emit(OpCode::BUILTIN, static_cast<uint32_t>(BuiltinId::VEC_SET), 3);
             return "Bool";
         }
         if (op == "arr_len") { compile_expr(expr.get("arg"), ctx); ctx.emit(OpCode::ARR_LEN); return "Int"; }
+        if (op == "vec_new") {
+            std::string et = resolve_t(expr.get("elem_type").as_string());
+            compile_expr(expr.get("size"), ctx);
+            compile_expr(expr.get("init"), ctx);
+            ctx.emit(OpCode::BUILTIN, static_cast<uint32_t>(BuiltinId::VEC_NEW), 2);
+            return "(Vec " + et + ")";
+        }
+        if (op == "vec_lit" || op == "arr_fixed") {
+            std::string et = resolve_t(expr.get("elem_type").as_string());
+            const auto& items = expr.get("items").as_array();
+            for (const auto& it : items) compile_expr(it, ctx);
+            ctx.emit(OpCode::BUILTIN, static_cast<uint32_t>(BuiltinId::VEC_LIT), static_cast<uint32_t>(items.size()));
+            if (op == "arr_fixed") return "(Arr " + et + " " + std::to_string(items.size()) + ")";
+            return "(Vec " + et + ")";
+        }
+        if (op == "vec_push") {
+            compile_expr(expr.get("vec"), ctx);
+            compile_expr(expr.get("val"), ctx);
+            ctx.emit(OpCode::BUILTIN, static_cast<uint32_t>(BuiltinId::VEC_PUSH), 2);
+            return "Void";
+        }
+        if (op == "vec_pop") {
+            std::string vt = compile_expr(expr.get("arg"), ctx);
+            ctx.emit(OpCode::BUILTIN, static_cast<uint32_t>(BuiltinId::VEC_POP), 1);
+            return compound_args(vt)[0];
+        }
+        if (op == "slice_of" || op == "strv") {
+            std::string st = compile_expr(expr.get("src"), ctx);
+            compile_expr(expr.get("start"), ctx);
+            compile_expr(expr.get("end"), ctx);
+            ctx.emit(OpCode::BUILTIN, static_cast<uint32_t>(op == "strv" ? BuiltinId::STRV_OF : BuiltinId::SLICE_OF), 3);
+            if (op == "strv") return "StrView";
+            std::string et = (st == "IntArr") ? "Int" : compound_args(st)[0];
+            return "(Slice " + et + ")";
+        }
+        if (op == "struct_new") {
+            std::string sn = resolve_t(expr.get("type").as_string());
+            const auto& args = expr.get("args").as_array();
+            for (const auto& a : args) compile_expr(a, ctx);
+            ctx.emit(OpCode::BUILTIN, static_cast<uint32_t>(BuiltinId::OBJ_NEW), static_cast<uint32_t>(args.size()));
+            return sn;
+        }
+        if (op == "field_get" || op == "field_set") {
+            std::string ot = compile_expr(expr.get("obj"), ctx);
+            const std::string& fn = expr.get("field").as_string();
+            const auto& fields = struct_fields_.at(ot);
+            uint32_t fidx = 0;
+            std::string ft;
+            for (size_t i = 0; i < fields.size(); ++i) {
+                if (fields[i].first == fn) { fidx = static_cast<uint32_t>(i); ft = fields[i].second; break; }
+            }
+            ctx.emit(OpCode::LOAD_CONST, add_const(VMVal::make_int(fidx)));
+            if (op == "field_get") {
+                ctx.emit(OpCode::BUILTIN, static_cast<uint32_t>(BuiltinId::OBJ_GET), 2);
+                return ft;
+            } else {
+                compile_expr(expr.get("val"), ctx);
+                ctx.emit(OpCode::BUILTIN, static_cast<uint32_t>(BuiltinId::OBJ_SET_COW), 3);
+                return ot;
+            }
+        }
+        if (op == "tup_new") {
+            const auto& items = expr.get("items").as_array();
+            std::string res = "(Tuple";
+            for (const auto& it : items) res += " " + compile_expr(it, ctx);
+            ctx.emit(OpCode::BUILTIN, static_cast<uint32_t>(BuiltinId::OBJ_NEW), static_cast<uint32_t>(items.size()));
+            return res + ")";
+        }
+        if (op == "tup_get") {
+            std::string tt = compile_expr(expr.get("tup"), ctx);
+            int64_t idx = expr.get("idx").as_int();
+            ctx.emit(OpCode::LOAD_CONST, add_const(VMVal::make_int(idx)));
+            ctx.emit(OpCode::BUILTIN, static_cast<uint32_t>(BuiltinId::OBJ_GET), 2);
+            return compound_args(tt)[static_cast<size_t>(idx)];
+        }
+        if (op == "opt_some") {
+            std::string et = compile_expr(expr.get("arg"), ctx);
+            ctx.emit(OpCode::LOAD_CONST, add_const(VMVal::make_int(1)));
+            ctx.emit(OpCode::BUILTIN, static_cast<uint32_t>(BuiltinId::SUM_NEW), 2);
+            return "(Opt " + et + ")";
+        }
+        if (op == "opt_none") {
+            std::string et = resolve_t(expr.get("elem_type").as_string());
+            ctx.emit(OpCode::LOAD_CONST, add_const(VMVal::make_int(0)));
+            ctx.emit(OpCode::BUILTIN, static_cast<uint32_t>(BuiltinId::SUM_NEW), 1);
+            return "(Opt " + et + ")";
+        }
+        if (op == "res_ok" || op == "res_err") {
+            std::string vt = compile_expr(expr.get("arg"), ctx);
+            ctx.emit(OpCode::LOAD_CONST, add_const(VMVal::make_int(op == "res_ok" ? 1 : 0)));
+            ctx.emit(OpCode::BUILTIN, static_cast<uint32_t>(BuiltinId::SUM_NEW), 2);
+            if (is_compound_of(ctx.cur_ret_type, "Res")) return ctx.cur_ret_type;
+            return (op == "res_ok") ? "(Res " + vt + " Str)" : "(Res Int " + vt + ")";
+        }
+        if (op == "enum_new") {
+            const std::string& en = expr.get("enum").as_string();
+            const std::string& vn = expr.get("variant").as_string();
+            const auto& vs = enum_variants_.at(en);
+            int32_t tag = 0;
+            for (size_t i = 0; i < vs.size(); ++i) if (vs[i].first == vn) { tag = static_cast<int32_t>(i); break; }
+            const auto& args = expr.get("args").as_array();
+            for (const auto& a : args) compile_expr(a, ctx);
+            ctx.emit(OpCode::LOAD_CONST, add_const(VMVal::make_int(tag)));
+            ctx.emit(OpCode::BUILTIN, static_cast<uint32_t>(BuiltinId::SUM_NEW), static_cast<uint32_t>(args.size() + 1));
+            return en;
+        }
+        if (op == "try_unwrap") {
+            std::string t = compile_expr(expr.get("arg"), ctx);
+            uint32_t tmp = ctx.alloc_temp_slot(t);
+            ctx.emit(OpCode::STORE_LOCAL, tmp);
+            ctx.emit(OpCode::LOAD_LOCAL, tmp);
+            ctx.emit(OpCode::BUILTIN, static_cast<uint32_t>(BuiltinId::SUM_TAG), 1);
+            ctx.emit(OpCode::LOAD_CONST, add_const(VMVal::make_int(1)));
+            ctx.emit(OpCode::EQ_I);
+            size_t j_ok = ctx.emit(OpCode::JUMP_IF_FALSE, 0);
+            ctx.emit(OpCode::LOAD_LOCAL, tmp);
+            ctx.emit(OpCode::LOAD_CONST, add_const(VMVal::make_int(0)));
+            ctx.emit(OpCode::BUILTIN, static_cast<uint32_t>(BuiltinId::SUM_FIELD), 2);
+            size_t j_done = ctx.emit(OpCode::JUMP, 0);
+            ctx.func.code[j_ok].a = static_cast<uint32_t>(ctx.func.code.size());
+            // Execute active defers in reverse order before early return
+            for (size_t di = ctx.active_defers.size(); di-- > 0;) {
+                compile_expr(ctx.active_defers[di], ctx);
+                ctx.emit(OpCode::POP);
+            }
+            ctx.emit(OpCode::LOAD_LOCAL, tmp);
+            ctx.emit(OpCode::RETURN);
+            ctx.func.code[j_done].a = static_cast<uint32_t>(ctx.func.code.size());
+            return compound_args(t)[0];
+        }
+        if (op == "match") {
+            std::string tt = compile_expr(expr.get("target"), ctx);
+            uint32_t tslot = ctx.alloc_temp_slot(tt);
+            ctx.emit(OpCode::STORE_LOCAL, tslot);
+            const auto& arms = expr.get("arms").as_array();
+            std::vector<size_t> end_jumps;
+            std::string ret_t;
+            int32_t saved_stack = ctx.cur_stack;
+            for (const auto& arm : arms) {
+                ctx.cur_stack = saved_stack;
+                const auto& pat = arm.get("pat");
+                const std::string& pkind = pat.get("kind").as_string();
+                std::vector<std::pair<std::string, std::pair<uint32_t, std::string>>> saved_env;
+                auto bind_pat = [&](const std::string& vname, const std::string& vtype, uint32_t fidx, bool from_sum) {
+                    auto it = ctx.env.find(vname);
+                    if (it != ctx.env.end()) saved_env.push_back({vname, it->second});
+                    else saved_env.push_back({vname, {UINT32_MAX, ""}});
+                    uint32_t sl = ctx.alloc_slot(vname, vtype);
+                    ctx.emit(OpCode::LOAD_LOCAL, tslot);
+                    if (from_sum) {
+                        ctx.emit(OpCode::LOAD_CONST, add_const(VMVal::make_int(fidx)));
+                        ctx.emit(OpCode::BUILTIN, static_cast<uint32_t>(BuiltinId::SUM_FIELD), 2);
+                    }
+                    ctx.emit(OpCode::STORE_LOCAL, sl);
+                };
+
+                size_t jf_pat = SIZE_MAX;
+                if (pkind == "_") {
+                    // always matches
+                } else if (pkind == "var") {
+                    bind_pat(pat.get("name").as_string(), tt, 0, false);
+                } else if (pkind == "none") {
+                    ctx.emit(OpCode::LOAD_LOCAL, tslot);
+                    ctx.emit(OpCode::BUILTIN, static_cast<uint32_t>(BuiltinId::SUM_TAG), 1);
+                    ctx.emit(OpCode::LOAD_CONST, add_const(VMVal::make_int(0)));
+                    ctx.emit(OpCode::EQ_I);
+                    jf_pat = ctx.emit(OpCode::JUMP_IF_FALSE, 0);
+                } else if (pkind == "lit") {
+                    ctx.emit(OpCode::LOAD_LOCAL, tslot);
+                    std::string lt = resolve_t(pat.get("type").as_string());
+                    const auto& pv = pat.get("value");
+                    if (is_int_type(lt)) {
+                        ctx.emit(OpCode::LOAD_CONST, add_const(VMVal::make_int(pv.as_int())));
+                        ctx.emit(OpCode::EQ_I);
+                    } else if (lt == "Bool") {
+                        ctx.emit(OpCode::LOAD_CONST, add_const(VMVal::make_bool(pv.as_bool())));
+                        ctx.emit(OpCode::EQ_B);
+                    } else {
+                        ctx.emit(OpCode::LOAD_CONST, add_const(VMVal::make_str(alloc_str(pv.as_string(), true))));
+                        ctx.emit(OpCode::EQ_S);
+                    }
+                    jf_pat = ctx.emit(OpCode::JUMP_IF_FALSE, 0);
+                } else if (pkind == "ctor") {
+                    const std::string& cname = pat.get("name").as_string();
+                    const auto& binds = pat.get("binds").as_array();
+                    int32_t want_tag = 0;
+                    std::vector<std::string> btypes;
+                    if (cname == "some") {
+                        want_tag = 1; btypes.push_back(compound_args(tt)[0]);
+                    } else if (cname == "ok") {
+                        want_tag = 1; btypes.push_back(compound_args(tt)[0]);
+                    } else if (cname == "err") {
+                        want_tag = 0; btypes.push_back(compound_args(tt)[1]);
+                    } else {
+                        std::string vname = cname;
+                        size_t sep = cname.find("::");
+                        if (sep != std::string::npos) vname = cname.substr(sep + 2);
+                        const auto& vs = enum_variants_.at(tt);
+                        for (size_t vi = 0; vi < vs.size(); ++vi) {
+                            if (vs[vi].first == vname) { want_tag = static_cast<int32_t>(vi); btypes = vs[vi].second; break; }
+                        }
+                    }
+                    ctx.emit(OpCode::LOAD_LOCAL, tslot);
+                    ctx.emit(OpCode::BUILTIN, static_cast<uint32_t>(BuiltinId::SUM_TAG), 1);
+                    ctx.emit(OpCode::LOAD_CONST, add_const(VMVal::make_int(want_tag)));
+                    ctx.emit(OpCode::EQ_I);
+                    jf_pat = ctx.emit(OpCode::JUMP_IF_FALSE, 0);
+                    for (size_t bi = 0; bi < binds.size(); ++bi) {
+                        bind_pat(binds[bi].as_string(), btypes[bi], static_cast<uint32_t>(bi), true);
+                    }
+                }
+                size_t jf_guard = SIZE_MAX;
+                if (arm.has("guard")) {
+                    compile_expr(arm.get("guard"), ctx);
+                    jf_guard = ctx.emit(OpCode::JUMP_IF_FALSE, 0);
+                }
+                ret_t = compile_expr(arm.get("body"), ctx);
+                end_jumps.push_back(ctx.emit(OpCode::JUMP, 0));
+                uint32_t next_pc = static_cast<uint32_t>(ctx.func.code.size());
+                if (jf_pat != SIZE_MAX) ctx.func.code[jf_pat].a = next_pc;
+                if (jf_guard != SIZE_MAX) ctx.func.code[jf_guard].a = next_pc;
+                for (const auto& se : saved_env) {
+                    if (se.second.first == UINT32_MAX) ctx.env.erase(se.first);
+                    else ctx.env[se.first] = se.second;
+                }
+            }
+            uint32_t done_pc = static_cast<uint32_t>(ctx.func.code.size());
+            for (size_t ej : end_jumps) ctx.func.code[ej].a = done_pc;
+            return ret_t;
+        }
+        if (op == "map_new") {
+            std::string kt = resolve_t(expr.get("key_type").as_string());
+            std::string vt = resolve_t(expr.get("val_type").as_string());
+            ctx.emit(OpCode::BUILTIN, static_cast<uint32_t>(BuiltinId::MAP_NEW), 0);
+            return "(Map " + kt + " " + vt + ")";
+        }
+        if (op == "map_get" || op == "map_has" || op == "map_del") {
+            std::string mt = compile_expr(expr.get("map"), ctx);
+            compile_expr(expr.get("key"), ctx);
+            BuiltinId bid = (op == "map_get") ? BuiltinId::MAP_GET : (op == "map_has" ? BuiltinId::MAP_HAS : BuiltinId::MAP_DEL);
+            ctx.emit(OpCode::BUILTIN, static_cast<uint32_t>(bid), 2);
+            return (op == "map_get") ? "(Opt " + compound_args(mt)[1] + ")" : "Bool";
+        }
+        if (op == "map_put" || op == "madd") {
+            compile_expr(expr.get("map"), ctx);
+            compile_expr(expr.get("key"), ctx);
+            compile_expr(op == "map_put" ? expr.get("val") : expr.get("delta"), ctx);
+            ctx.emit(OpCode::BUILTIN, static_cast<uint32_t>(op == "map_put" ? BuiltinId::MAP_PUT : BuiltinId::MAP_MADD), 3);
+            return "Void";
+        }
+        if (op == "set_new") {
+            std::string et = resolve_t(expr.get("elem_type").as_string());
+            ctx.emit(OpCode::BUILTIN, static_cast<uint32_t>(BuiltinId::SET_NEW), 0);
+            return "(Set " + et + ")";
+        }
+        if (op == "set_add" || op == "set_has" || op == "set_del") {
+            compile_expr(expr.get("set"), ctx);
+            compile_expr(expr.get("val"), ctx);
+            BuiltinId bid = (op == "set_add") ? BuiltinId::SET_ADD : (op == "set_has" ? BuiltinId::SET_HAS : BuiltinId::SET_DEL);
+            ctx.emit(OpCode::BUILTIN, static_cast<uint32_t>(bid), 2);
+            return (op == "set_add") ? "Void" : "Bool";
+        }
+        if (op == "scan_lines") { compile_expr(expr.get("arg"), ctx); ctx.emit(OpCode::BUILTIN, static_cast<uint32_t>(BuiltinId::SCAN_LINES), 1); return "(Vec Str)"; }
+        if (op == "fields") { compile_expr(expr.get("a"), ctx); compile_expr(expr.get("b"), ctx); ctx.emit(OpCode::BUILTIN, static_cast<uint32_t>(BuiltinId::FIELDS_S), 2); return "(Vec Str)"; }
+        if (op == "split") { compile_expr(expr.get("a"), ctx); compile_expr(expr.get("b"), ctx); ctx.emit(OpCode::BUILTIN, static_cast<uint32_t>(BuiltinId::SPLIT_S), 2); return "(Vec Str)"; }
+        if (op == "join") { compile_expr(expr.get("a"), ctx); compile_expr(expr.get("b"), ctx); ctx.emit(OpCode::BUILTIN, static_cast<uint32_t>(BuiltinId::JOIN_S), 2); return "Str"; }
+        if (op == "re_match") { compile_expr(expr.get("a"), ctx); compile_expr(expr.get("b"), ctx); ctx.emit(OpCode::BUILTIN, static_cast<uint32_t>(BuiltinId::RE_MATCH), 2); return "Bool"; }
+        if (op == "re_find") { compile_expr(expr.get("a"), ctx); compile_expr(expr.get("b"), ctx); ctx.emit(OpCode::BUILTIN, static_cast<uint32_t>(BuiltinId::RE_FIND), 2); return "(Opt Str)"; }
+        if (op == "re_sub") { compile_expr(expr.get("a"), ctx); compile_expr(expr.get("b"), ctx); compile_expr(expr.get("c"), ctx); ctx.emit(OpCode::BUILTIN, static_cast<uint32_t>(BuiltinId::RE_SUB), 3); return "Str"; }
+        if (op == "bytes_new") { compile_expr(expr.get("arg"), ctx); ctx.emit(OpCode::BUILTIN, static_cast<uint32_t>(BuiltinId::BYTES_NEW), 1); return "Bytes"; }
+        if (op == "bytes_len") { compile_expr(expr.get("arg"), ctx); ctx.emit(OpCode::BUILTIN, static_cast<uint32_t>(BuiltinId::BYTES_LEN), 1); return "Int"; }
+        if (op == "bytes_get") { compile_expr(expr.get("a"), ctx); compile_expr(expr.get("b"), ctx); ctx.emit(OpCode::BUILTIN, static_cast<uint32_t>(BuiltinId::BYTES_GET), 2); return "u8"; }
+        if (op == "bytes_set") { compile_expr(expr.get("a"), ctx); compile_expr(expr.get("b"), ctx); compile_expr(expr.get("c"), ctx); ctx.emit(OpCode::BUILTIN, static_cast<uint32_t>(BuiltinId::BYTES_SET), 3); return "Void"; }
+        if (op == "pack") { compile_expr(expr.get("a"), ctx); compile_expr(expr.get("b"), ctx); compile_expr(expr.get("c"), ctx); ctx.emit(OpCode::BUILTIN, static_cast<uint32_t>(BuiltinId::PACK_B), 3); return "Bytes"; }
+        if (op == "unpack") { compile_expr(expr.get("a"), ctx); compile_expr(expr.get("b"), ctx); compile_expr(expr.get("c"), ctx); ctx.emit(OpCode::BUILTIN, static_cast<uint32_t>(BuiltinId::UNPACK_B), 3); return "Int"; }
+        if (op == "read_text") { compile_expr(expr.get("arg"), ctx); ctx.emit(OpCode::BUILTIN, static_cast<uint32_t>(BuiltinId::READ_TEXT), 1); return "(Res Str Str)"; }
+        if (op == "write_text") { compile_expr(expr.get("a"), ctx); compile_expr(expr.get("b"), ctx); ctx.emit(OpCode::BUILTIN, static_cast<uint32_t>(BuiltinId::WRITE_TEXT), 2); return "(Res Bool Str)"; }
+        if (op == "read_bytes") { compile_expr(expr.get("arg"), ctx); ctx.emit(OpCode::BUILTIN, static_cast<uint32_t>(BuiltinId::READ_BYTES), 1); return "(Res Bytes Str)"; }
+        if (op == "write_bytes") { compile_expr(expr.get("a"), ctx); compile_expr(expr.get("b"), ctx); ctx.emit(OpCode::BUILTIN, static_cast<uint32_t>(BuiltinId::WRITE_BYTES), 2); return "(Res Bool Str)"; }
+        if (op == "file_exists") { compile_expr(expr.get("arg"), ctx); ctx.emit(OpCode::BUILTIN, static_cast<uint32_t>(BuiltinId::FILE_EXISTS), 1); return "Bool"; }
+        if (op == "hash") { compile_expr(expr.get("arg"), ctx); ctx.emit(OpCode::BUILTIN, static_cast<uint32_t>(BuiltinId::HASH_ANY), 1); return "Int"; }
+        if (op == "sort") { compile_expr(expr.get("arg"), ctx); ctx.emit(OpCode::BUILTIN, static_cast<uint32_t>(BuiltinId::SORT_VEC), 1); return "Void"; }
         if (op == "call") {
             const std::string& fn = expr.get("fn").as_string();
             uint32_t argc = 0;
@@ -680,21 +1311,46 @@ class BytecodeVM {
     }
 
     void compile_all() {
+        if (prog_.has("types") && prog_.get("types").is_object()) {
+            for (const auto& [k, v] : prog_.get("types").as_object()) aliases_[k] = canonical_type(v.as_string());
+        }
+        if (prog_.has("structs") && prog_.get("structs").is_object()) {
+            for (const auto& [name, sdef] : prog_.get("structs").as_object()) {
+                std::vector<std::pair<std::string, std::string>> fs;
+                for (const auto& f : sdef.get("fields").as_array()) {
+                    fs.emplace_back(f.get("name").as_string(), resolve_t(f.get("type").as_string()));
+                }
+                struct_fields_[name] = std::move(fs);
+            }
+        }
+        if (prog_.has("enums") && prog_.get("enums").is_object()) {
+            for (const auto& [name, edef] : prog_.get("enums").as_object()) {
+                std::vector<std::pair<std::string, std::vector<std::string>>> vs;
+                for (const auto& v : edef.get("variants").as_array()) {
+                    std::vector<std::string> ts;
+                    for (const auto& vt : v.get("types").as_array()) ts.push_back(resolve_t(vt.as_string()));
+                    vs.emplace_back(v.get("name").as_string(), std::move(ts));
+                }
+                enum_variants_[name] = std::move(vs);
+            }
+        }
+
         const auto& fns = prog_.get("functions").as_object();
         uint32_t id = 0;
         for (const auto& [name, def] : fns) {
             fn_ids_[name] = id++;
-            fn_returns_[name] = canonical_type(def.get("returns").as_string());
+            fn_returns_[name] = resolve_t(def.get("returns").as_string());
         }
         funcs_.resize(id);
         for (const auto& [name, def] : fns) {
             CompileCtx ctx;
             ctx.func.name = name;
+            ctx.cur_ret_type = fn_returns_[name];
             if (def.has("params")) {
                 const auto& ps = def.get("params").as_array();
                 ctx.func.num_params = static_cast<uint32_t>(ps.size());
                 for (const auto& p : ps) {
-                    ctx.alloc_slot(p.get("name").as_string(), canonical_type(p.get("type").as_string()));
+                    ctx.alloc_slot(p.get("name").as_string(), resolve_t(p.get("type").as_string()));
                 }
             }
             if (def.has("pre")) {
@@ -778,6 +1434,529 @@ class BytecodeVM {
         }
     }
 
+    void exec_builtin(BuiltinId bid, uint32_t argc, size_t& sp) {
+        auto arg = [&](uint32_t i) -> VMVal& { return stack_[sp - argc + i]; };
+        auto pop_ret = [&](VMVal res) {
+            for (uint32_t i = 0; i < argc; ++i) release(stack_[sp - argc + i]);
+            sp = sp - argc + 1;
+            stack_[sp - 1] = res;
+        };
+        auto pop_ret_keep = [&](VMVal res) {
+            sp = sp - argc + 1;
+            stack_[sp - 1] = res;
+        };
+        switch (bid) {
+            case BuiltinId::CLAMP_I: {
+                int64_t v = arg(0).i, lo = arg(1).i, hi = arg(2).i;
+                pop_ret_keep(VMVal::make_int(std::max(lo, std::min(v, hi))));
+                break;
+            }
+            case BuiltinId::CLAMP_F: {
+                double v = arg(0).d, lo = arg(1).d, hi = arg(2).d;
+                pop_ret_keep(VMVal::make_float(std::max(lo, std::min(v, hi))));
+                break;
+            }
+            case BuiltinId::SIN_F:   arg(0).d = std::sin(arg(0).d); break;
+            case BuiltinId::COS_F:   arg(0).d = std::cos(arg(0).d); break;
+            case BuiltinId::TAN_F:   arg(0).d = std::tan(arg(0).d); break;
+            case BuiltinId::EXP_F:   arg(0).d = std::exp(arg(0).d); break;
+            case BuiltinId::LOG_F:   arg(0).d = std::log(arg(0).d); break;
+            case BuiltinId::FLOOR_F: arg(0).d = std::floor(arg(0).d); break;
+            case BuiltinId::CEIL_F:  arg(0).d = std::ceil(arg(0).d); break;
+            case BuiltinId::ROUND_F: arg(0).d = std::round(arg(0).d); break;
+            case BuiltinId::TRIM_S: {
+                const std::string& s = str_heap_[arg(0).id].val;
+                size_t b = 0, e = s.size();
+                while (b < e && std::isspace(static_cast<unsigned char>(s[b]))) ++b;
+                while (e > b && std::isspace(static_cast<unsigned char>(s[e - 1]))) --e;
+                pop_ret(VMVal::make_str(alloc_str(s.substr(b, e - b))));
+                break;
+            }
+            case BuiltinId::VEC_NEW: {
+                int64_t sz = arg(0).i;
+                if (sz < 0) throw RuntimeError("Negative vec size");
+                std::vector<VMVal> v(static_cast<size_t>(sz), arg(1));
+                for (size_t i = 0; i < v.size(); ++i) retain(v[i]);
+                pop_ret(VMVal::make_vec(alloc_ext(vec_heap_, free_vecs_, std::move(v))));
+                break;
+            }
+            case BuiltinId::VEC_LIT: {
+                std::vector<VMVal> v;
+                v.reserve(argc);
+                for (uint32_t i = 0; i < argc; ++i) v.push_back(arg(i));
+                sp -= argc;
+                stack_[sp++] = VMVal::make_vec(alloc_ext(vec_heap_, free_vecs_, std::move(v)));
+                break;
+            }
+            case BuiltinId::VEC_PUSH: {
+                VMVal vv = arg(0), val = arg(1);
+                retain(val);
+                vec_heap_[vv.id].val.push_back(val);
+                pop_ret(VMVal::make_void());
+                break;
+            }
+            case BuiltinId::VEC_POP: {
+                auto& v = vec_heap_[arg(0).id].val;
+                if (v.empty()) throw RuntimeError("vec_pop on empty Vec");
+                VMVal res = v.back();
+                v.pop_back();
+                pop_ret(res);
+                break;
+            }
+            case BuiltinId::VEC_GET: {
+                const auto& v = vec_heap_[arg(0).id].val;
+                int64_t idx = arg(1).i;
+                if (idx < 0 || static_cast<size_t>(idx) >= v.size()) throw RuntimeError("Vec index out of bounds");
+                VMVal res = v[static_cast<size_t>(idx)];
+                retain(res);
+                pop_ret(res);
+                break;
+            }
+            case BuiltinId::VEC_SET: {
+                auto& slot = vec_heap_[arg(0).id];
+                int64_t idx = arg(1).i;
+                if (idx < 0 || static_cast<size_t>(idx) >= slot.val.size()) throw RuntimeError("Vec index out of bounds");
+                if (slot.rc == 1) ++cow_inplace_cnt_;
+                retain(arg(2));
+                release(slot.val[static_cast<size_t>(idx)]);
+                slot.val[static_cast<size_t>(idx)] = arg(2);
+                pop_ret(VMVal::make_bool(true));
+                break;
+            }
+            case BuiltinId::VEC_LEN: {
+                int64_t len = static_cast<int64_t>(vec_heap_[arg(0).id].val.size());
+                pop_ret(VMVal::make_int(len));
+                break;
+            }
+            case BuiltinId::SLICE_OF:
+            case BuiltinId::STRV_OF: {
+                VMVal src = arg(0);
+                int64_t s = arg(1).i, e = arg(2).i;
+                size_t total = (src.tag == VTag::Str) ? str_heap_[src.id].val.size()
+                               : (src.tag == VTag::IntArr ? arr_heap_[src.id].val.size() : vec_heap_[src.id].val.size());
+                if (s < 0) s = 0;
+                if (e < s) e = s;
+                if (static_cast<size_t>(e) > total) e = static_cast<int64_t>(total);
+                retain(src);
+                uint32_t sid = alloc_ext(slice_heap_, free_slices_, src.id, src.tag, static_cast<size_t>(s), static_cast<size_t>(e - s));
+                pop_ret(VMVal::make_slice(sid));
+                break;
+            }
+            case BuiltinId::SLICE_GET: {
+                const auto& sl = slice_heap_[arg(0).id];
+                int64_t idx = arg(1).i;
+                if (idx < 0 || static_cast<size_t>(idx) >= sl.len) throw RuntimeError("Slice index out of bounds");
+                size_t real_i = sl.start + static_cast<size_t>(idx);
+                VMVal res;
+                if (sl.target_tag == VTag::IntArr) res = VMVal::make_int(arr_heap_[sl.target_id].val[real_i]);
+                else if (sl.target_tag == VTag::Vec) { res = vec_heap_[sl.target_id].val[real_i]; retain(res); }
+                else { res = VMVal::make_str(alloc_str(std::string(1, str_heap_[sl.target_id].val[real_i]))); }
+                pop_ret(res);
+                break;
+            }
+            case BuiltinId::SLICE_LEN: {
+                int64_t len = static_cast<int64_t>(slice_heap_[arg(0).id].len);
+                pop_ret(VMVal::make_int(len));
+                break;
+            }
+            case BuiltinId::OBJ_NEW: {
+                std::vector<VMVal> fs;
+                fs.reserve(argc);
+                for (uint32_t i = 0; i < argc; ++i) fs.push_back(arg(i));
+                sp -= argc;
+                stack_[sp++] = VMVal::make_obj(alloc_ext(obj_heap_, free_objs_, std::move(fs)));
+                break;
+            }
+            case BuiltinId::OBJ_GET: {
+                const auto& fs = obj_heap_[arg(0).id].val;
+                size_t idx = static_cast<size_t>(arg(1).i);
+                VMVal res = fs.at(idx);
+                retain(res);
+                pop_ret(res);
+                break;
+            }
+            case BuiltinId::OBJ_SET_COW: {
+                VMVal ov = arg(0);
+                size_t idx = static_cast<size_t>(arg(1).i);
+                VMVal nv = arg(2);
+                auto& slot = obj_heap_[ov.id];
+                if (slot.rc == 1) {
+                    ++cow_inplace_cnt_;
+                    retain(nv);
+                    release(slot.val[idx]);
+                    slot.val[idx] = nv;
+                    pop_ret_keep(ov);
+                    release(arg(1)); // no-op for int
+                } else {
+                    ++cow_copy_cnt_;
+                    std::vector<VMVal> copy = slot.val;
+                    for (auto& el : copy) retain(el);
+                    retain(nv);
+                    release(copy[idx]);
+                    copy[idx] = nv;
+                    uint32_t nid = alloc_ext(obj_heap_, free_objs_, std::move(copy));
+                    pop_ret(VMVal::make_obj(nid));
+                }
+                break;
+            }
+            case BuiltinId::SUM_NEW: {
+                int32_t tag = static_cast<int32_t>(arg(argc - 1).i);
+                std::vector<VMVal> pl;
+                for (uint32_t i = 0; i + 1 < argc; ++i) pl.push_back(arg(i));
+                sp -= argc;
+                stack_[sp++] = VMVal::make_sum(alloc_ext(sum_heap_, free_sums_, tag, std::move(pl)));
+                break;
+            }
+            case BuiltinId::SUM_TAG: {
+                int64_t tag = sum_heap_[arg(0).id].tag;
+                pop_ret(VMVal::make_int(tag));
+                break;
+            }
+            case BuiltinId::SUM_FIELD: {
+                VMVal res = sum_heap_[arg(0).id].val.at(static_cast<size_t>(arg(1).i));
+                retain(res);
+                pop_ret(res);
+                break;
+            }
+            case BuiltinId::MAP_NEW: {
+                sp++;
+                stack_[sp - 1] = VMVal::make_map(alloc_ext(map_heap_, free_maps_, std::vector<std::pair<VMVal, VMVal>>{}));
+                break;
+            }
+            case BuiltinId::MAP_GET: {
+                const auto& kvs = map_heap_[arg(0).id].val;
+                VMVal key = arg(1);
+                VMVal out;
+                bool found = false;
+                for (const auto& kv : kvs) {
+                    if (vmval_eq(kv.first, key)) {
+                        retain(kv.second);
+                        out = VMVal::make_sum(alloc_ext(sum_heap_, free_sums_, 1, std::vector<VMVal>{kv.second}));
+                        found = true;
+                        break;
+                    }
+                }
+                if (!found) out = VMVal::make_sum(alloc_ext(sum_heap_, free_sums_, 0, std::vector<VMVal>{}));
+                pop_ret(out);
+                break;
+            }
+            case BuiltinId::MAP_HAS: {
+                const auto& kvs = map_heap_[arg(0).id].val;
+                bool found = false;
+                for (const auto& kv : kvs) if (vmval_eq(kv.first, arg(1))) { found = true; break; }
+                pop_ret(VMVal::make_bool(found));
+                break;
+            }
+            case BuiltinId::MAP_DEL: {
+                auto& kvs = map_heap_[arg(0).id].val;
+                bool found = false;
+                for (size_t i = 0; i < kvs.size(); ++i) {
+                    if (vmval_eq(kvs[i].first, arg(1))) {
+                        release(kvs[i].first); release(kvs[i].second);
+                        kvs.erase(kvs.begin() + static_cast<ptrdiff_t>(i));
+                        found = true; break;
+                    }
+                }
+                pop_ret(VMVal::make_bool(found));
+                break;
+            }
+            case BuiltinId::MAP_PUT: {
+                auto& kvs = map_heap_[arg(0).id].val;
+                VMVal k = arg(1), v = arg(2);
+                bool updated = false;
+                for (auto& kv : kvs) {
+                    if (vmval_eq(kv.first, k)) {
+                        retain(v); release(kv.second); kv.second = v; updated = true; break;
+                    }
+                }
+                if (!updated) { retain(k); retain(v); kvs.push_back({k, v}); }
+                pop_ret(VMVal::make_void());
+                break;
+            }
+            case BuiltinId::MAP_MADD: {
+                auto& kvs = map_heap_[arg(0).id].val;
+                VMVal k = arg(1), d = arg(2);
+                bool updated = false;
+                for (auto& kv : kvs) {
+                    if (vmval_eq(kv.first, k)) {
+                        if (d.tag == VTag::Float) kv.second.d += d.d;
+                        else kv.second.i += d.i;
+                        updated = true; break;
+                    }
+                }
+                if (!updated) { retain(k); kvs.push_back({k, d}); }
+                pop_ret(VMVal::make_void());
+                break;
+            }
+            case BuiltinId::MAP_LEN: {
+                int64_t len = static_cast<int64_t>(map_heap_[arg(0).id].val.size());
+                pop_ret(VMVal::make_int(len));
+                break;
+            }
+            case BuiltinId::SET_NEW: {
+                sp++;
+                stack_[sp - 1] = VMVal::make_set(alloc_ext(set_heap_, free_sets_, std::vector<VMVal>{}));
+                break;
+            }
+            case BuiltinId::SET_ADD: {
+                auto& vs = set_heap_[arg(0).id].val;
+                bool exists = false;
+                for (const auto& x : vs) if (vmval_eq(x, arg(1))) { exists = true; break; }
+                if (!exists) { retain(arg(1)); vs.push_back(arg(1)); }
+                pop_ret(VMVal::make_void());
+                break;
+            }
+            case BuiltinId::SET_HAS: {
+                const auto& vs = set_heap_[arg(0).id].val;
+                bool exists = false;
+                for (const auto& x : vs) if (vmval_eq(x, arg(1))) { exists = true; break; }
+                pop_ret(VMVal::make_bool(exists));
+                break;
+            }
+            case BuiltinId::SET_DEL: {
+                auto& vs = set_heap_[arg(0).id].val;
+                bool found = false;
+                for (size_t i = 0; i < vs.size(); ++i) {
+                    if (vmval_eq(vs[i], arg(1))) { release(vs[i]); vs.erase(vs.begin() + static_cast<ptrdiff_t>(i)); found = true; break; }
+                }
+                pop_ret(VMVal::make_bool(found));
+                break;
+            }
+            case BuiltinId::SET_LEN: {
+                int64_t len = static_cast<int64_t>(set_heap_[arg(0).id].val.size());
+                pop_ret(VMVal::make_int(len));
+                break;
+            }
+            case BuiltinId::SCAN_LINES: {
+                const std::string& s = str_heap_[arg(0).id].val;
+                std::vector<VMVal> out;
+                size_t start = 0;
+                while (start <= s.size()) {
+                    size_t pos = s.find('\n', start);
+                    if (pos == std::string::npos) {
+                        if (start < s.size()) {
+                            std::string line = s.substr(start);
+                            if (!line.empty() && line.back() == '\r') line.pop_back();
+                            out.push_back(VMVal::make_str(alloc_str(std::move(line))));
+                        }
+                        break;
+                    }
+                    std::string line = s.substr(start, pos - start);
+                    if (!line.empty() && line.back() == '\r') line.pop_back();
+                    out.push_back(VMVal::make_str(alloc_str(std::move(line))));
+                    start = pos + 1;
+                }
+                pop_ret(VMVal::make_vec(alloc_ext(vec_heap_, free_vecs_, std::move(out))));
+                break;
+            }
+            case BuiltinId::FIELDS_S:
+            case BuiltinId::SPLIT_S: {
+                const std::string& s = str_heap_[arg(0).id].val;
+                const std::string& sep = str_heap_[arg(1).id].val;
+                std::vector<VMVal> out;
+                if (bid == BuiltinId::FIELDS_S && sep.empty()) {
+                    std::istringstream iss(s);
+                    std::string tok;
+                    while (iss >> tok) out.push_back(VMVal::make_str(alloc_str(std::move(tok))));
+                } else if (!sep.empty()) {
+                    size_t start = 0;
+                    while (true) {
+                        size_t pos = s.find(sep, start);
+                        if (pos == std::string::npos) { out.push_back(VMVal::make_str(alloc_str(s.substr(start)))); break; }
+                        out.push_back(VMVal::make_str(alloc_str(s.substr(start, pos - start))));
+                        start = pos + sep.size();
+                    }
+                }
+                pop_ret(VMVal::make_vec(alloc_ext(vec_heap_, free_vecs_, std::move(out))));
+                break;
+            }
+            case BuiltinId::JOIN_S: {
+                const auto& vs = vec_heap_[arg(0).id].val;
+                const std::string& sep = str_heap_[arg(1).id].val;
+                std::string out;
+                for (size_t i = 0; i < vs.size(); ++i) {
+                    if (i > 0) out += sep;
+                    out += str_heap_[vs[i].id].val;
+                }
+                pop_ret(VMVal::make_str(alloc_str(std::move(out))));
+                break;
+            }
+            case BuiltinId::RE_MATCH: {
+                std::regex re(str_heap_[arg(0).id].val);
+                bool ok = std::regex_search(str_heap_[arg(1).id].val, re);
+                pop_ret(VMVal::make_bool(ok));
+                break;
+            }
+            case BuiltinId::RE_FIND: {
+                std::regex re(str_heap_[arg(0).id].val);
+                std::smatch m;
+                VMVal out;
+                if (std::regex_search(str_heap_[arg(1).id].val, m, re)) {
+                    VMVal sv = VMVal::make_str(alloc_str(m[0].str()));
+                    out = VMVal::make_sum(alloc_ext(sum_heap_, free_sums_, 1, std::vector<VMVal>{sv}));
+                } else {
+                    out = VMVal::make_sum(alloc_ext(sum_heap_, free_sums_, 0, std::vector<VMVal>{}));
+                }
+                pop_ret(out);
+                break;
+            }
+            case BuiltinId::RE_SUB: {
+                std::regex re(str_heap_[arg(0).id].val);
+                std::string res = std::regex_replace(str_heap_[arg(1).id].val, re, str_heap_[arg(2).id].val);
+                pop_ret(VMVal::make_str(alloc_str(std::move(res))));
+                break;
+            }
+            case BuiltinId::BYTES_NEW: {
+                int64_t sz = arg(0).i;
+                if (sz < 0) throw RuntimeError("Negative bytes size");
+                pop_ret(VMVal::make_bytes(alloc_ext(bytes_heap_, free_bytes_, std::vector<uint8_t>(static_cast<size_t>(sz), 0))));
+                break;
+            }
+            case BuiltinId::BYTES_LEN: {
+                int64_t len = static_cast<int64_t>(bytes_heap_[arg(0).id].val.size());
+                pop_ret(VMVal::make_int(len));
+                break;
+            }
+            case BuiltinId::BYTES_GET: {
+                const auto& bs = bytes_heap_[arg(0).id].val;
+                int64_t idx = arg(1).i;
+                if (idx < 0 || static_cast<size_t>(idx) >= bs.size()) throw RuntimeError("Bytes index out of bounds");
+                pop_ret(VMVal::make_int(bs[static_cast<size_t>(idx)]));
+                break;
+            }
+            case BuiltinId::BYTES_SET: {
+                auto& bs = bytes_heap_[arg(0).id].val;
+                int64_t idx = arg(1).i;
+                if (idx < 0 || static_cast<size_t>(idx) >= bs.size()) throw RuntimeError("Bytes index out of bounds");
+                bs[static_cast<size_t>(idx)] = static_cast<uint8_t>(arg(2).i);
+                pop_ret(VMVal::make_void());
+                break;
+            }
+            case BuiltinId::PACK_B: {
+                const std::string& fmt = str_heap_[arg(0).id].val;
+                uint64_t val = static_cast<uint64_t>(arg(1).i);
+                bool big = (arg(2).i != 0);
+                size_t n = (fmt == "u8" || fmt == "i8") ? 1 : ((fmt == "u16" || fmt == "i16") ? 2 : ((fmt == "u32" || fmt == "i32") ? 4 : 8));
+                std::vector<uint8_t> out(n);
+                for (size_t i = 0; i < n; ++i) {
+                    size_t shift = big ? (n - 1 - i) * 8 : i * 8;
+                    out[i] = static_cast<uint8_t>((val >> shift) & 0xFF);
+                }
+                pop_ret(VMVal::make_bytes(alloc_ext(bytes_heap_, free_bytes_, std::move(out))));
+                break;
+            }
+            case BuiltinId::UNPACK_B: {
+                const std::string& fmt = str_heap_[arg(0).id].val;
+                const auto& bs = bytes_heap_[arg(1).id].val;
+                bool big = (arg(2).i != 0);
+                size_t n = (fmt == "u8" || fmt == "i8") ? 1 : ((fmt == "u16" || fmt == "i16") ? 2 : ((fmt == "u32" || fmt == "i32") ? 4 : 8));
+                if (bs.size() < n) throw RuntimeError("unpack: insufficient bytes");
+                uint64_t val = 0;
+                for (size_t i = 0; i < n; ++i) {
+                    size_t shift = big ? (n - 1 - i) * 8 : i * 8;
+                    val |= static_cast<uint64_t>(bs[i]) << shift;
+                }
+                int64_t res = static_cast<int64_t>(val);
+                if (fmt == "i8") res = static_cast<int8_t>(val);
+                else if (fmt == "i16") res = static_cast<int16_t>(val);
+                else if (fmt == "i32") res = static_cast<int32_t>(val);
+                pop_ret(VMVal::make_int(res));
+                break;
+            }
+            case BuiltinId::READ_TEXT: {
+                std::ifstream ifs(str_heap_[arg(0).id].val);
+                VMVal out;
+                if (!ifs) {
+                    VMVal ev = VMVal::make_str(alloc_str("Cannot open file"));
+                    out = VMVal::make_sum(alloc_ext(sum_heap_, free_sums_, 0, std::vector<VMVal>{ev}));
+                } else {
+                    std::ostringstream ss; ss << ifs.rdbuf();
+                    VMVal sv = VMVal::make_str(alloc_str(ss.str()));
+                    out = VMVal::make_sum(alloc_ext(sum_heap_, free_sums_, 1, std::vector<VMVal>{sv}));
+                }
+                pop_ret(out);
+                break;
+            }
+            case BuiltinId::WRITE_TEXT: {
+                std::ofstream ofs(str_heap_[arg(0).id].val);
+                VMVal out;
+                if (!ofs) {
+                    VMVal ev = VMVal::make_str(alloc_str("Cannot write file"));
+                    out = VMVal::make_sum(alloc_ext(sum_heap_, free_sums_, 0, std::vector<VMVal>{ev}));
+                } else {
+                    ofs << str_heap_[arg(1).id].val;
+                    out = VMVal::make_sum(alloc_ext(sum_heap_, free_sums_, 1, std::vector<VMVal>{VMVal::make_bool(true)}));
+                }
+                pop_ret(out);
+                break;
+            }
+            case BuiltinId::READ_BYTES: {
+                std::ifstream ifs(str_heap_[arg(0).id].val, std::ios::binary);
+                VMVal out;
+                if (!ifs) {
+                    VMVal ev = VMVal::make_str(alloc_str("Cannot open binary file"));
+                    out = VMVal::make_sum(alloc_ext(sum_heap_, free_sums_, 0, std::vector<VMVal>{ev}));
+                } else {
+                    std::vector<uint8_t> data((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+                    VMVal bv = VMVal::make_bytes(alloc_ext(bytes_heap_, free_bytes_, std::move(data)));
+                    out = VMVal::make_sum(alloc_ext(sum_heap_, free_sums_, 1, std::vector<VMVal>{bv}));
+                }
+                pop_ret(out);
+                break;
+            }
+            case BuiltinId::WRITE_BYTES: {
+                std::ofstream ofs(str_heap_[arg(0).id].val, std::ios::binary);
+                VMVal out;
+                if (!ofs) {
+                    VMVal ev = VMVal::make_str(alloc_str("Cannot write binary file"));
+                    out = VMVal::make_sum(alloc_ext(sum_heap_, free_sums_, 0, std::vector<VMVal>{ev}));
+                } else {
+                    const auto& d = bytes_heap_[arg(1).id].val;
+                    ofs.write(reinterpret_cast<const char*>(d.data()), static_cast<std::streamsize>(d.size()));
+                    out = VMVal::make_sum(alloc_ext(sum_heap_, free_sums_, 1, std::vector<VMVal>{VMVal::make_bool(true)}));
+                }
+                pop_ret(out);
+                break;
+            }
+            case BuiltinId::FILE_EXISTS: {
+                std::ifstream ifs(str_heap_[arg(0).id].val);
+                pop_ret(VMVal::make_bool(ifs.good()));
+                break;
+            }
+            case BuiltinId::HASH_ANY: {
+                uint64_t h = 14695981039346656037ULL;
+                VMVal v = arg(0);
+                if (v.tag == VTag::Str) {
+                    for (unsigned char c : str_heap_[v.id].val) { h ^= c; h *= 1099511628211ULL; }
+                } else if (v.tag == VTag::Bytes) {
+                    for (uint8_t c : bytes_heap_[v.id].val) { h ^= c; h *= 1099511628211ULL; }
+                } else {
+                    uint64_t x = static_cast<uint64_t>(v.i);
+                    for (int i = 0; i < 8; ++i) { h ^= (x & 0xFF); h *= 1099511628211ULL; x >>= 8; }
+                }
+                pop_ret(VMVal::make_int(static_cast<int64_t>(h)));
+                break;
+            }
+            case BuiltinId::SORT_VEC: {
+                VMVal v = arg(0);
+                if (v.tag == VTag::IntArr) {
+                    auto& a = arr_heap_[v.id].val;
+                    std::sort(a.begin(), a.end());
+                } else if (v.tag == VTag::Vec) {
+                    auto& a = vec_heap_[v.id].val;
+                    std::sort(a.begin(), a.end(), [&](const VMVal& x, const VMVal& y) {
+                        if (x.tag == VTag::Int) return x.i < y.i;
+                        if (x.tag == VTag::Float) return x.d < y.d;
+                        if (x.tag == VTag::Str) return str_heap_[x.id].val < str_heap_[y.id].val;
+                        return x.i < y.i;
+                    });
+                }
+                pop_ret(VMVal::make_void());
+                break;
+            }
+        }
+    }
+
     VMVal exec_func(const BytecodeFunc& fn, size_t base, int depth) {
         if (depth > MAX_DEPTH) throw RuntimeError("Recursion limit exceeded in " + fn.name);
         size_t need = base + fn.num_locals + fn.max_stack + 32;
@@ -828,6 +2007,40 @@ class BytecodeVM {
                 case OpCode::BIT_NOT: stack_[sp - 1].i = ~stack_[sp - 1].i; break;
                 case OpCode::SHL:     stack_[sp - 2].i = static_cast<int64_t>(static_cast<uint64_t>(stack_[sp - 2].i) << stack_[sp - 1].i); --sp; break;
                 case OpCode::SHR:     stack_[sp - 2].i >>= stack_[sp - 1].i; --sp; break;
+                case OpCode::WADD_I:  stack_[sp - 2].i = static_cast<int64_t>(static_cast<uint64_t>(stack_[sp - 2].i) + static_cast<uint64_t>(stack_[sp - 1].i)); --sp; break;
+                case OpCode::WSUB_I:  stack_[sp - 2].i = static_cast<int64_t>(static_cast<uint64_t>(stack_[sp - 2].i) - static_cast<uint64_t>(stack_[sp - 1].i)); --sp; break;
+                case OpCode::WMUL_I:  stack_[sp - 2].i = static_cast<int64_t>(static_cast<uint64_t>(stack_[sp - 2].i) * static_cast<uint64_t>(stack_[sp - 1].i)); --sp; break;
+                case OpCode::DIVMOD_I: {
+                    int64_t a = stack_[sp - 2].i, b = stack_[sp - 1].i;
+                    if (b == 0) throw RuntimeError("Division by zero");
+                    --sp;
+                    stack_[sp - 1] = VMVal::make_obj(alloc_ext(obj_heap_, free_objs_, std::vector<VMVal>{VMVal::make_int(a / b), VMVal::make_int(a % b)}));
+                    break;
+                }
+                case OpCode::POPCNT_I: {
+                    uint64_t u = static_cast<uint64_t>(stack_[sp - 1].i);
+                    int64_t c = 0; while (u) { c += static_cast<int64_t>(u & 1ULL); u >>= 1; }
+                    stack_[sp - 1].i = c;
+                    break;
+                }
+                case OpCode::CLZ_I: {
+                    uint64_t u = static_cast<uint64_t>(stack_[sp - 1].i);
+                    if (u == 0) { stack_[sp - 1].i = 64; }
+                    else { int64_t c = 0; while ((u & (1ULL << 63)) == 0) { ++c; u <<= 1; } stack_[sp - 1].i = c; }
+                    break;
+                }
+                case OpCode::WRAP_I: {
+                    int64_t v = stack_[sp - 1].i;
+                    if (ins.a == 1) v = static_cast<int8_t>(v);
+                    else if (ins.a == 2) v = static_cast<int16_t>(v);
+                    else if (ins.a == 3) v = static_cast<int32_t>(v);
+                    else if (ins.a == 4) v = static_cast<uint8_t>(v);
+                    else if (ins.a == 5) v = static_cast<uint16_t>(v);
+                    else if (ins.a == 6) v = static_cast<uint32_t>(v);
+                    stack_[sp - 1].i = v;
+                    break;
+                }
+                case OpCode::WRAP_F: stack_[sp - 1].d = static_cast<double>(static_cast<float>(stack_[sp - 1].d)); break;
                 case OpCode::INC_LOCAL_I: ++stack_[base + ins.a].i; break;
                 case OpCode::ADD_LOCAL_STEP_I: stack_[base + ins.a].i += stack_[base + ins.b].i; break;
 
@@ -876,6 +2089,18 @@ class BytecodeVM {
 
                 case OpCode::EQ_B:  stack_[sp - 2] = VMVal::make_bool(stack_[sp - 2].b == stack_[sp - 1].b); --sp; break;
                 case OpCode::NEQ_B: stack_[sp - 2] = VMVal::make_bool(stack_[sp - 2].b != stack_[sp - 1].b); --sp; break;
+                case OpCode::EQ_ANY: {
+                    bool r = vmval_eq(stack_[sp - 2], stack_[sp - 1]);
+                    release(stack_[sp - 2]); release(stack_[sp - 1]); --sp;
+                    stack_[sp - 1] = VMVal::make_bool(r);
+                    break;
+                }
+                case OpCode::NEQ_ANY: {
+                    bool r = !vmval_eq(stack_[sp - 2], stack_[sp - 1]);
+                    release(stack_[sp - 2]); release(stack_[sp - 1]); --sp;
+                    stack_[sp - 1] = VMVal::make_bool(r);
+                    break;
+                }
                 case OpCode::NOT:   stack_[sp - 1].b = !stack_[sp - 1].b; break;
 
                 case OpCode::JUMP: pc = ins.a; break;
@@ -1035,6 +2260,10 @@ class BytecodeVM {
                     stack_[sp - 1] = VMVal::make_int(len);
                     break;
                 }
+                case OpCode::BUILTIN: {
+                    exec_builtin(static_cast<BuiltinId>(ins.a), ins.b, sp);
+                    break;
+                }
                 case OpCode::CALL: {
                     uint32_t fn_id = ins.a, argc = ins.b;
                     size_t child_base = sp - argc;
@@ -1082,40 +2311,96 @@ public:
         return out;
     }
 
+    std::string call_fn_repr(const std::string& name, const std::vector<Val>& args, int depth = 0) {
+        uint32_t id = fn_ids_.at(name);
+        for (size_t i = 0; i < args.size(); ++i) stack_[i] = from_val(args[i]);
+        VMVal ret = exec_func(funcs_[id], 0, depth);
+        std::string out = vmval_repr(ret);
+        release(ret);
+        return out;
+    }
+
     void print_mem_stats() const {
         std::cout << "[VM MEM] Str(alloc=" << alloc_str_cnt_ << ", free=" << free_str_cnt_
                   << ", peak_live=" << peak_strs_ << ", leaked=" << live_strs_ << ", pool_cap=" << str_heap_.size() << ") "
                   << "Arr(alloc=" << alloc_arr_cnt_ << ", free=" << free_arr_cnt_
-                  << ", peak_live=" << peak_arrs_ << ", leaked=" << live_arrs_ << ", pool_cap=" << arr_heap_.size() << ")\n";
+                  << ", peak_live=" << peak_arrs_ << ", leaked=" << live_arrs_ << ", pool_cap=" << arr_heap_.size() << ") "
+                  << "Ext(alloc=" << alloc_ext_cnt_ << ", free=" << free_ext_cnt_
+                  << ", leaked=" << live_ext_ << ", cow_inplace=" << cow_inplace_cnt_ << ", cow_copy=" << cow_copy_cnt_ << ")\n";
+    }
+
+    bool run_props() {
+        if (!prog_.has("props")) return true;
+        bool all_ok = true;
+        std::mt19937_64 rng(42);
+        for (const auto& pr : prog_.get("props").as_array()) {
+            const std::string& pname = pr.get("name").as_string();
+            const auto& params = pr.get("params").as_array();
+            CompileCtx ctx;
+            ctx.func.name = "__prop_" + pname;
+            ctx.func.num_params = static_cast<uint32_t>(params.size());
+            std::vector<std::string> ptypes;
+            for (const auto& p : params) {
+                std::string pt = resolve_t(p.get("type").as_string());
+                ptypes.push_back(pt);
+                ctx.alloc_slot(p.get("name").as_string(), pt);
+            }
+            compile_expr(pr.get("body"), ctx);
+            ctx.emit(OpCode::RETURN);
+            bool ok = true;
+            constexpr int CASES = 20;
+            for (int c = 0; c < CASES; ++c) {
+                for (size_t i = 0; i < ptypes.size(); ++i) {
+                    const std::string& pt = ptypes[i];
+                    if (is_int_type(pt)) {
+                        int64_t v = static_cast<int64_t>(rng() % 2001) - 1000;
+                        if (is_unsigned_int_type(pt) && v < 0) v = -v;
+                        stack_[i] = VMVal::make_int(wrap_int_to_type(v, pt));
+                    } else if (is_float_type(pt)) {
+                        double d = static_cast<double>(static_cast<int64_t>(rng() % 2001) - 1000) / 10.0;
+                        stack_[i] = VMVal::make_float(wrap_float_to_type(d, pt));
+                    } else if (pt == "Bool") {
+                        stack_[i] = VMVal::make_bool((rng() & 1) != 0);
+                    } else if (pt == "Str") {
+                        stack_[i] = VMVal::make_str(alloc_str("p" + std::to_string(rng() % 100)));
+                    } else {
+                        stack_[i] = VMVal::make_int(0);
+                    }
+                }
+                VMVal res = exec_func(ctx.func, 0, 0);
+                bool b = (res.tag == VTag::Bool && res.b);
+                release(res);
+                if (!b) { ok = false; break; }
+            }
+            std::cout << "[PROP] " << (ok ? "PASS" : "FAIL") << ": " << pname << " (" << CASES << " cases)\n";
+            if (!ok) all_ok = false;
+        }
+        return all_ok;
     }
 
     bool run_tests() {
-        if (!prog_.has("tests")) return true;
         bool all_ok = true;
-        for (const auto& tc : prog_.get("tests").as_array()) {
-            const std::string& tname = tc.get("name").as_string();
-            std::vector<Val> args;
-            if (tc.has("args")) {
-                for (const auto& a : tc.get("args").as_array()) {
-                    VMVal v = eval_const_expr(a);
-                    args.push_back(to_val(v));
-                    release(v);
+        if (prog_.has("tests")) {
+            for (const auto& tc : prog_.get("tests").as_array()) {
+                const std::string& tname = tc.get("name").as_string();
+                const std::string& fn = tc.get("call").as_string();
+                uint32_t fn_id = fn_ids_.at(fn);
+                std::vector<VMVal> args;
+                if (tc.has("args")) {
+                    for (const auto& a : tc.get("args").as_array()) args.push_back(eval_const_expr(a));
                 }
+                for (size_t i = 0; i < args.size(); ++i) stack_[i] = args[i];
+                VMVal actual = exec_func(funcs_[fn_id], 0, 0);
+                VMVal expected = eval_const_expr(tc.get("expect"));
+                bool ok = vmval_eq(actual, expected);
+                std::cout << "[TEST] " << (ok ? "PASS" : "FAIL") << ": " << tname
+                          << " (actual=" << vmval_repr(actual) << ", expected=" << vmval_repr(expected) << ")\n";
+                release(actual);
+                release(expected);
+                if (!ok) all_ok = false;
             }
-            VMVal ev = eval_const_expr(tc.get("expect"));
-            Val expected = to_val(ev);
-            release(ev);
-            Val actual = call_fn(tc.get("call").as_string(), args, 0);
-            bool ok = (actual == expected);
-            if (std::holds_alternative<double>(actual) && std::holds_alternative<double>(expected)) {
-                ok = std::abs(std::get<double>(actual) - std::get<double>(expected)) <= 1e-9;
-            } else if (std::holds_alternative<IntArrPtr>(actual) && std::holds_alternative<IntArrPtr>(expected)) {
-                ok = (*std::get<IntArrPtr>(actual) == *std::get<IntArrPtr>(expected));
-            }
-            std::cout << "[TEST] " << (ok ? "PASS" : "FAIL") << ": " << tname
-                      << " (actual=" << val_repr(actual) << ", expected=" << val_repr(expected) << ")\n";
-            if (!ok) all_ok = false;
         }
+        if (!run_props()) all_ok = false;
         return all_ok;
     }
 };

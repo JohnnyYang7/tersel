@@ -1,9 +1,10 @@
 #pragma once
-// AILang v0.4: AST types, errors, and canonical type helpers
+// Tersel v0.5/v0.6: AST types, errors, and canonical type helpers
 
 #include <cctype>
 #include <cstdint>
 #include <map>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <variant>
@@ -57,15 +58,58 @@ struct JsonValue {
     }
 };
 
-// Canonicalize v0.4 short type names to internal AST type names
+// Split top-level tokens inside a compound type string like "(Vec (Opt Int))"
+inline std::vector<std::string> split_type_args(const std::string& inner) {
+    std::vector<std::string> out;
+    int depth = 0;
+    size_t start = std::string::npos;
+    for (size_t i = 0; i < inner.size(); ++i) {
+        char c = inner[i];
+        if (depth == 0 && (c == ' ' || c == '\t')) {
+            if (start != std::string::npos) {
+                out.push_back(inner.substr(start, i - start));
+                start = std::string::npos;
+            }
+        } else {
+            if (start == std::string::npos) start = i;
+            if (c == '(') ++depth;
+            else if (c == ')') --depth;
+        }
+    }
+    if (start != std::string::npos) out.push_back(inner.substr(start));
+    return out;
+}
+
+// Canonicalize short type names (including compound types) to internal AST type names
 inline std::string canonical_type(const std::string& t) {
     if (t == "i64" || t == "Int") return "Int";
+    if (t == "i8")  return "i8";
+    if (t == "i16") return "i16";
+    if (t == "i32") return "i32";
+    if (t == "u8")  return "u8";
+    if (t == "u16") return "u16";
+    if (t == "u32") return "u32";
+    if (t == "u64") return "u64";
     if (t == "f64" || t == "Float") return "Float";
+    if (t == "f32") return "f32";
     if (t == "str" || t == "Str") return "Str";
     if (t == "bool" || t == "Bool") return "Bool";
     if (t == "void" || t == "Void") return "Void";
     if (t == "sbuf" || t == "StrBuf") return "StrBuf";
+    if (t == "bytes" || t == "Bytes") return "Bytes";
+    if (t == "strv" || t == "StrView") return "StrView";
     if (t == "IntArr") return "IntArr";
+    if (t.size() >= 2 && t.front() == '(' && t.back() == ')') {
+        auto parts = split_type_args(t.substr(1, t.size() - 2));
+        if (parts.empty()) return t;
+        std::string out = "(" + parts[0];
+        for (size_t i = 1; i < parts.size(); ++i) {
+            out += " ";
+            if (parts[0] == "Arr" && i == 2) out += parts[i];
+            else out += canonical_type(parts[i]);
+        }
+        return out + ")";
+    }
     return t;
 }
 
@@ -77,7 +121,61 @@ inline std::string short_type_name(const std::string& t) {
     if (ct == "Bool") return "bool";
     if (ct == "Void") return "void";
     if (ct == "StrBuf") return "sbuf";
+    if (ct == "Bytes") return "bytes";
+    if (ct == "StrView") return "strv";
+    if (ct.size() >= 2 && ct.front() == '(' && ct.back() == ')') {
+        auto parts = split_type_args(ct.substr(1, ct.size() - 2));
+        if (parts.empty()) return ct;
+        std::string out = "(" + parts[0];
+        for (size_t i = 1; i < parts.size(); ++i) {
+            out += " ";
+            if (parts[0] == "Arr" && i == 2) out += parts[i];
+            else out += short_type_name(parts[i]);
+        }
+        return out + ")";
+    }
     return ct;
+}
+
+inline bool is_signed_int_type(const std::string& t) {
+    return t == "i8" || t == "i16" || t == "i32" || t == "Int";
+}
+inline bool is_unsigned_int_type(const std::string& t) {
+    return t == "u8" || t == "u16" || t == "u32" || t == "u64";
+}
+inline bool is_int_type(const std::string& t) {
+    return is_signed_int_type(t) || is_unsigned_int_type(t);
+}
+inline bool is_float_type(const std::string& t) {
+    return t == "f32" || t == "Float";
+}
+inline bool is_numeric_type(const std::string& t) {
+    return is_int_type(t) || is_float_type(t);
+}
+inline bool is_compound_of(const std::string& t, const std::string& head) {
+    return t.size() > head.size() + 2 && t[0] == '(' && t.compare(1, head.size(), head) == 0 && t[1 + head.size()] == ' ';
+}
+inline std::vector<std::string> compound_args(const std::string& t) {
+    if (t.size() < 2 || t.front() != '(' || t.back() != ')') return {};
+    auto parts = split_type_args(t.substr(1, t.size() - 2));
+    if (parts.size() <= 1) return {};
+    parts.erase(parts.begin());
+    return parts;
+}
+
+inline int64_t wrap_int_to_type(int64_t v, const std::string& t) {
+    if (t == "i8")  return static_cast<int8_t>(v);
+    if (t == "i16") return static_cast<int16_t>(v);
+    if (t == "i32") return static_cast<int32_t>(v);
+    if (t == "u8")  return static_cast<uint8_t>(v);
+    if (t == "u16") return static_cast<uint16_t>(v);
+    if (t == "u32") return static_cast<uint32_t>(v);
+    return v;
+}
+
+inline double wrap_float_to_type(double v, const std::string& t) {
+    if (t == "f32") return static_cast<double>(static_cast<float>(v));
+    return v;
 }
 
 struct FmtSegment {

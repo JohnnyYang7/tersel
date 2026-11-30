@@ -86,3 +86,21 @@ tersel run   <file>
 tersel build <file> <output_exe>
 tersel fmt   <file>
 ```
+
+
+## 5. Phase 2 拡張仕様（v0.5）
+
+- **固定幅数値型・明示キャスト**: `i8`, `i16`, `i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `f32`, `f64`, `(as Type expr)`
+- **ラッピング・ビット・数学演算**: `+%`, `-%`, `*%`, `divmod`, `popcnt`, `clz`, `clamp`, `sin`, `cos`, `tan`, `exp`, `log`, `floor`, `ceil`, `round`
+- **コンテナ・ゼロコピービュー**: `(Vec T)` (`vec_new`, `vec_lit`, `vec_push`, `vec_pop`), `(Arr T N)` (`arr_fixed`), `(Slice T)` (`slice_of`), `strv`
+- **複合データ型**: `(type Alias Target)`, `(struct Name (field Type)...)` + `make` / `.` / `with`（`rc == 1` 時 CoW）, `(enum Name (Variant T...)...)` + `Enum::Variant`, `(Tuple T...)` (`tup`, `tup_get`)
+- **連想コンテナ**: `(Map K V)` (`map_new`, `map_get`, `map_put`, `map_has`, `map_del`, `madd`), `(Set T)` (`set_new`, `set_add`, `set_has`, `set_del`)
+- **エラー処理と網羅的マッチ**: `(Opt T)` (`some`, `none`), `(Res T E)` (`ok`, `err`), `(? expr)`, `(match target (pat (when guard)? body)...)`（静的網羅性検査付き）
+- **後始末・検証・局所パッチ**: `(defer expr)`, `(prop name ((x Type)...) body)`, `tersel patch <file> <fn> <patch>`
+
+## 6. Phase 3 拡張仕様（v0.6）
+
+- **単相化ジェネリクス**: `(fn name (type_params T...) ...)`, `(struct Name (type_params T...) ...)`, `(call_t fn (T...) args...)`
+- **ストリーム融合パイプライン**: `(|> src (filter ...) (map ...) (take n) (sum | count | fold | any | all | collect | each))` — コンパイル時に中間配列ゼロの単一ループへ融合
+- **テキスト・正規表現・バイナリ操作**: `scan_lines`, `fields`, `split`, `join`, `trim`, `re_match`, `re_find`, `re_sub`, `bytes` (`bytes_new`, `bytes_len`, `bytes_get`, `bytes_set`, `pack`, `unpack`), `hash`, `sort`
+- **ファイル I/O とモジュール**: `!(fs)` エフェクト（`read_text`, `write_text`, `read_bytes`, `write_bytes`, `file_exists`）, `(use "module.ail")`

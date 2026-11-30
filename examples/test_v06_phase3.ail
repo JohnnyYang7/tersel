@@ -1,0 +1,52 @@
+(mod test_v06_phase3
+  (use "mod_math.ail")
+
+  (fn test_generics () i64
+    (do
+      (val a (call_t id (i64) 42))
+      (val p (make (Pair i64 str) a "ok"))
+      (+ (. p first) (len (. p second)))))
+
+  (fn test_pipe () i64
+    (do
+      (val xs (vec_lit i64 1 2 3 4 5 6))
+      (val s (|> xs
+               (filter (lam (x) (== (% x 2) 0)))
+               (map (lam (x) (* x 10)))
+               (sum)))
+      (val f (|> xs
+               (take 3)
+               (fold 0 (lam (acc x) (+ acc x)))))
+      (+ s f)))
+
+  (fn test_text_regex_bytes () i64
+    (do
+      (val lines (scan_lines "  a b \nc d"))
+      (val parts (fields (trim (at lines 0)) ""))
+      (val joined (join parts "-"))
+      (val ok_re (re_match "[0-9]+" "id=123"))
+      (val sub_s (re_sub "[0-9]+" "id=123" "X"))
+      (val bs (pack "i32" 123456 1))
+      (val up (unpack "i32" bs 1))
+      (val h (hash joined))
+      (if (and ok_re (== sub_s "id=X")) (+ up (if (!= h 0) 1 0)) 0)))
+
+  (fn test_fs () i64 !(fs)
+    (do
+      (val wr (write_text "tmp_v06_test.txt" "hello tersel"))
+      (val ex (file_exists "tmp_v06_test.txt"))
+      (val rd (read_text "tmp_v06_test.txt"))
+      (match rd
+        ((ok txt) (if (and ex (== txt "hello tersel")) 1 0))
+        ((err _) -1))))
+
+  (fn main () i64 !(fs)
+    (+ (test_generics) (+ (test_pipe) (+ (test_text_regex_bytes) (test_fs)))))
+
+  (test generics (test_generics) 44)
+  (test pipe (test_pipe) 126)
+  (test text_re_bytes (test_text_regex_bytes) 123457)
+  (test fs_io (test_fs) 1)
+
+  (entry main)
+)

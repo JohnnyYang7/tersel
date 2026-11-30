@@ -15,7 +15,9 @@
 
 int main(int argc, char** argv) {
     if (argc < 3) {
-        std::cerr << "Usage:\n  tersel <check|test|run|fmt> <file>\n  tersel build <file> <output_exe>\n";
+        std::cerr << "Usage:\n  tersel <check|test|run|fmt> <file>\n"
+                  << "  tersel build <file> <output_exe>\n"
+                  << "  tersel patch <file> <fn_name> <patch_file_or_sexpr>\n";
         return 1;
     }
     std::string cmd = argv[1];
@@ -26,6 +28,40 @@ int main(int argc, char** argv) {
         std::ostringstream ss;
         ss << ifs.rdbuf();
         std::string src = ss.str();
+
+        if (cmd == "patch") {
+            if (argc < 5) throw std::runtime_error("Usage: tersel patch <file> <fn_name> <patch_file_or_sexpr>");
+            std::string fn_name = argv[3];
+            std::string patch_arg = argv[4];
+            std::string patch_src = patch_arg;
+            if (std::filesystem::exists(patch_arg)) {
+                std::ifstream pifs(patch_arg);
+                std::ostringstream pss; pss << pifs.rdbuf();
+                patch_src = pss.str();
+            }
+            ailang::JsonValue raw_prog = ailang::parse_module_raw(path, src);
+            ailang::JsonValue patch_mod = ailang::SExprParser("(mod __patch " + patch_src + ")").parse_module();
+            const auto& pfns = patch_mod.get("functions").as_object();
+            if (!pfns.count(fn_name)) throw std::runtime_error("Patch does not define function: " + fn_name);
+            ailang::JsonObject obj = raw_prog.as_object();
+            ailang::JsonObject fns = obj["functions"].as_object();
+            fns[fn_name] = pfns.at(fn_name);
+            obj["functions"] = ailang::JsonValue(std::move(fns));
+            ailang::JsonValue patched_raw(obj);
+            // Validate after resolving uses and monomorphizing
+            ailang::JsonObject check_obj = obj;
+            std::set<std::string> visited;
+            if (!path.empty()) visited.insert(std::filesystem::weakly_canonical(path).string());
+            std::filesystem::path base_dir = std::filesystem::path(path).parent_path();
+            if (base_dir.empty()) base_dir = std::filesystem::current_path();
+            ailang::resolve_uses_rec(check_obj, base_dir, visited, patched_raw);
+            ailang::monomorphize_program(check_obj);
+            ailang::TypeChecker(ailang::JsonValue(std::move(check_obj))).validate();
+            std::ofstream ofs(path);
+            ofs << ailang::format_canonical_module(patched_raw);
+            std::cout << "[PATCH] OK: updated '" << fn_name << "' in " << path << "\n";
+            return 0;
+        }
 
         ailang::JsonValue prog = ailang::load_program_auto(path, src);
         ailang::TypeChecker(prog).validate();
@@ -63,8 +99,8 @@ int main(int argc, char** argv) {
 
         if (prog.has("entry")) {
             std::string entry = prog.get("entry").as_string();
-            ailang::Val res = vm.call_fn(entry, {});
-            std::cout << "[RUN] " << entry << "() => " << ailang::val_repr(res) << "\n";
+            std::string res_repr = vm.call_fn_repr(entry, {});
+            std::cout << "[RUN] " << entry << "() => " << res_repr << "\n";
         }
         if (std::getenv("AILANG_MEM_STATS") != nullptr) {
             vm.print_mem_stats();

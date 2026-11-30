@@ -2,6 +2,10 @@
 // AILang v0.4: JSON Parser, Compact S-expr Parser, and Canonical S-expr Formatter
 
 #include "ast.hpp"
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <iomanip>
 #include <set>
 #include <sstream>
 
@@ -207,12 +211,73 @@ class SExprParser {
         return JsonValue(std::move(obj));
     }
 
+    static std::string sexpr_to_type_str(const SExpr& node) {
+        if (node.kind == SExpr::Kind::Symbol) return canonical_type(node.text);
+        if (node.kind == SExpr::Kind::Int) return std::to_string(node.int_val);
+        if (node.kind == SExpr::Kind::List && !node.items.empty() && node.items[0].kind == SExpr::Kind::Symbol) {
+            std::string s = "(" + node.items[0].text;
+            for (size_t i = 1; i < node.items.size(); ++i) {
+                s += " " + sexpr_to_type_str(node.items[i]);
+            }
+            return canonical_type(s + ")");
+        }
+        throw ValidationError("Invalid type expression in S-expr");
+    }
+
+    static JsonValue sexpr_to_pattern(const SExpr& node) {
+        JsonObject obj;
+        if (node.kind == SExpr::Kind::Symbol) {
+            if (node.text == "_" || node.text == "none") {
+                obj["kind"] = JsonValue(node.text);
+            } else {
+                obj["kind"] = JsonValue(std::string("var"));
+                obj["name"] = JsonValue(node.text);
+            }
+            return JsonValue(std::move(obj));
+        }
+        if (node.kind == SExpr::Kind::Int) {
+            obj["kind"] = JsonValue(std::string("lit"));
+            obj["type"] = JsonValue(std::string("Int"));
+            obj["value"] = JsonValue(node.int_val);
+            return JsonValue(std::move(obj));
+        }
+        if (node.kind == SExpr::Kind::Bool) {
+            obj["kind"] = JsonValue(std::string("lit"));
+            obj["type"] = JsonValue(std::string("Bool"));
+            obj["value"] = JsonValue(node.bool_val);
+            return JsonValue(std::move(obj));
+        }
+        if (node.kind == SExpr::Kind::String) {
+            obj["kind"] = JsonValue(std::string("lit"));
+            obj["type"] = JsonValue(std::string("Str"));
+            obj["value"] = JsonValue(node.text);
+            return JsonValue(std::move(obj));
+        }
+        if (node.kind == SExpr::Kind::List && !node.items.empty() && node.items[0].kind == SExpr::Kind::Symbol) {
+            const std::string& head = node.items[0].text;
+            obj["kind"] = JsonValue(std::string("ctor"));
+            obj["name"] = JsonValue(head);
+            JsonArray binds;
+            for (size_t i = 1; i < node.items.size(); ++i) {
+                if (node.items[i].kind != SExpr::Kind::Symbol)
+                    throw ValidationError("Pattern binding must be symbol");
+                binds.push_back(JsonValue(node.items[i].text));
+            }
+            obj["binds"] = JsonValue(std::move(binds));
+            return JsonValue(std::move(obj));
+        }
+        throw ValidationError("Invalid match pattern");
+    }
+
     static std::string map_op_alias(const std::string& s) {
         if (s == "+") return "add";
         if (s == "-") return "sub";
         if (s == "*") return "mul";
         if (s == "/") return "div";
         if (s == "%") return "mod";
+        if (s == "+%") return "wadd";
+        if (s == "-%") return "wsub";
+        if (s == "*%") return "wmul";
         if (s == "==") return "eq";
         if (s == "!=") return "neq";
         if (s == "<") return "lt";
@@ -226,6 +291,9 @@ class SExprParser {
         if (s == "<<") return "shl";
         if (s == ">>") return "shr";
         if (s == "=") return "set";
+        if (s == ".") return "field_get";
+        if (s == "?") return "try_unwrap";
+        if (s == "|>") return "pipe";
         if (s == "cat") return "str_concat";
         if (s == "slice") return "str_slice";
         if (s == "vec") return "arr_new";
@@ -245,7 +313,17 @@ class SExprParser {
             (last_item.items[0].text == "val" || last_item.items[0].text == "var" || last_item.items[0].text == "guard")) {
             throw ValidationError("Last item in (do ...) cannot be val/var/guard");
         }
-        acc = sexpr_to_expr(last_item);
+        if (last_item.kind == SExpr::Kind::List && !last_item.items.empty() &&
+            last_item.items[0].kind == SExpr::Kind::Symbol && last_item.items[0].text == "defer") {
+            if (last_item.items.size() != 2) throw ValidationError("defer requires (defer expr)");
+            JsonObject obj;
+            obj["op"] = JsonValue(std::string("defer_scope"));
+            obj["defer"] = sexpr_to_expr(last_item.items[1]);
+            obj["body"] = make_void_lit();
+            acc = JsonValue(std::move(obj));
+        } else {
+            acc = sexpr_to_expr(last_item);
+        }
 
         for (size_t idx = last; idx-- > start_idx;) {
             const auto& st = items[idx];
@@ -272,6 +350,15 @@ class SExprParser {
                     acc = JsonValue(std::move(obj));
                     continue;
                 }
+                if (head == "defer") {
+                    if (st.items.size() != 2) throw ValidationError("defer requires (defer expr)");
+                    JsonObject obj;
+                    obj["op"] = JsonValue(std::string("defer_scope"));
+                    obj["defer"] = sexpr_to_expr(st.items[1]);
+                    obj["body"] = std::move(acc);
+                    acc = JsonValue(std::move(obj));
+                    continue;
+                }
             }
             JsonValue step_expr = sexpr_to_expr(st);
             if (acc.is_object() && acc.get("op").as_string() == "seq") {
@@ -295,6 +382,214 @@ class SExprParser {
         return acc;
     }
 
+    static JsonValue apply_lam_or_fn(const SExpr& fn_node, const std::string& arg_var) {
+        JsonObject var_ref;
+        var_ref["op"] = JsonValue(std::string("var"));
+        var_ref["name"] = JsonValue(arg_var);
+        if (fn_node.kind == SExpr::Kind::List && fn_node.items.size() == 3 &&
+            fn_node.items[0].kind == SExpr::Kind::Symbol && fn_node.items[0].text == "lam" &&
+            fn_node.items[1].kind == SExpr::Kind::List && fn_node.items[1].items.size() == 1 &&
+            fn_node.items[1].items[0].kind == SExpr::Kind::Symbol) {
+            JsonObject let_obj;
+            let_obj["op"] = JsonValue(std::string("let"));
+            let_obj["name"] = JsonValue(fn_node.items[1].items[0].text);
+            let_obj["value"] = JsonValue(var_ref);
+            let_obj["in"] = sexpr_to_expr(fn_node.items[2]);
+            return JsonValue(std::move(let_obj));
+        }
+        if (fn_node.kind == SExpr::Kind::Symbol) {
+            JsonObject call_obj;
+            call_obj["op"] = JsonValue(std::string("call"));
+            call_obj["fn"] = JsonValue(fn_node.text);
+            JsonArray args;
+            args.push_back(JsonValue(var_ref));
+            call_obj["args"] = JsonValue(std::move(args));
+            return JsonValue(std::move(call_obj));
+        }
+        throw ValidationError("Pipeline step expects (lam (x) body) or function symbol");
+    }
+
+    static JsonValue desugar_pipe(const std::vector<SExpr>& items) {
+        if (items.size() < 3) throw ValidationError("|> requires (|> src step1 ...)");
+        static int pipe_uid = 0;
+        int uid = pipe_uid++;
+        std::string src_var = "__psrc_" + std::to_string(uid);
+        std::string idx_var = "__pidx_" + std::to_string(uid);
+        std::string cur_var = "__pcur_" + std::to_string(uid);
+        std::string acc_var = "__pacc_" + std::to_string(uid);
+        std::string take_var = "__ptake_" + std::to_string(uid);
+
+        // Identify terminal op at the end
+        const SExpr& term = items.back();
+        if (term.kind != SExpr::Kind::List || term.items.empty() || term.items[0].kind != SExpr::Kind::Symbol)
+            throw ValidationError("Pipeline terminal step must be a list");
+        const std::string& term_op = term.items[0].text;
+
+        bool has_take = false;
+        JsonValue take_limit;
+        std::vector<const SExpr*> mid_steps;
+        for (size_t i = 2; i + 1 < items.size(); ++i) {
+            const auto& st = items[i];
+            if (st.kind != SExpr::Kind::List || st.items.empty() || st.items[0].kind != SExpr::Kind::Symbol)
+                throw ValidationError("Pipeline step must be a list");
+            if (st.items[0].text == "take") {
+                if (st.items.size() != 2) throw ValidationError("take requires (take n)");
+                has_take = true;
+                take_limit = sexpr_to_expr(st.items[1]);
+            }
+            mid_steps.push_back(&st);
+        }
+
+        // Build inner loop body starting from terminal action
+        JsonValue loop_body;
+        auto make_var = [](const std::string& n) {
+            JsonObject o; o["op"] = JsonValue(std::string("var")); o["name"] = JsonValue(n); return JsonValue(std::move(o));
+        };
+        auto make_cset = [](const std::string& k, const std::string& n, JsonValue v) {
+            JsonObject o; o["op"] = JsonValue(std::string("cset")); o["kind"] = JsonValue(k);
+            o["name"] = JsonValue(n); o["value"] = std::move(v); return JsonValue(std::move(o));
+        };
+        auto make_set = [](const std::string& n, JsonValue v) {
+            JsonObject o; o["op"] = JsonValue(std::string("set")); o["name"] = JsonValue(n);
+            o["value"] = std::move(v); return JsonValue(std::move(o));
+        };
+
+        JsonValue init_acc;
+        bool returns_acc = true;
+        if (term_op == "sum") {
+            init_acc = make_lit("Int", JsonValue(int64_t(0)));
+            loop_body = make_cset("+=", acc_var, make_var(cur_var));
+        } else if (term_op == "count") {
+            init_acc = make_lit("Int", JsonValue(int64_t(0)));
+            loop_body = make_cset("+=", acc_var, make_lit("Int", JsonValue(int64_t(1))));
+        } else if (term_op == "collect") {
+            if (term.items.size() != 2) throw ValidationError("collect requires (collect T)");
+            JsonObject vl; vl["op"] = JsonValue(std::string("vec_lit"));
+            vl["elem_type"] = JsonValue(sexpr_to_type_str(term.items[1]));
+            vl["items"] = JsonValue(JsonArray{});
+            init_acc = JsonValue(std::move(vl));
+            JsonObject vp; vp["op"] = JsonValue(std::string("vec_push"));
+            vp["vec"] = make_var(acc_var); vp["val"] = make_var(cur_var);
+            loop_body = JsonValue(std::move(vp));
+        } else if (term_op == "fold") {
+            if (term.items.size() != 3) throw ValidationError("fold requires (fold init (lam (acc x) body))");
+            init_acc = sexpr_to_expr(term.items[1]);
+            const auto& lam = term.items[2];
+            if (lam.kind != SExpr::Kind::List || lam.items.size() != 3 || lam.items[0].text != "lam" || lam.items[1].items.size() != 2)
+                throw ValidationError("fold requires (lam (acc x) body)");
+            JsonObject l2; l2["op"] = JsonValue(std::string("let")); l2["name"] = JsonValue(lam.items[1].items[1].text);
+            l2["value"] = make_var(cur_var); l2["in"] = sexpr_to_expr(lam.items[2]);
+            JsonObject l1; l1["op"] = JsonValue(std::string("let")); l1["name"] = JsonValue(lam.items[1].items[0].text);
+            l1["value"] = make_var(acc_var); l1["in"] = JsonValue(std::move(l2));
+            JsonObject seqo; seqo["op"] = JsonValue(std::string("seq"));
+            JsonArray sts; sts.push_back(make_set(acc_var, JsonValue(std::move(l1)))); sts.push_back(make_void_lit());
+            seqo["steps"] = JsonValue(std::move(sts));
+            loop_body = JsonValue(std::move(seqo));
+        } else if (term_op == "any" || term_op == "all") {
+            if (term.items.size() != 2) throw ValidationError(term_op + " requires 1 predicate");
+            init_acc = make_lit("Bool", JsonValue(term_op == "all"));
+            JsonValue pred = apply_lam_or_fn(term.items[1], cur_var);
+            if (term_op == "all") {
+                JsonObject n; n["op"] = JsonValue(std::string("not")); n["arg"] = std::move(pred);
+                pred = JsonValue(std::move(n));
+            }
+            JsonObject brk; brk["op"] = JsonValue(std::string("break"));
+            JsonObject seqo; seqo["op"] = JsonValue(std::string("seq"));
+            JsonArray sts; sts.push_back(make_set(acc_var, make_lit("Bool", JsonValue(term_op == "any")))); sts.push_back(JsonValue(std::move(brk)));
+            seqo["steps"] = JsonValue(std::move(sts));
+            JsonObject wh; wh["op"] = JsonValue(std::string("when")); wh["cond"] = std::move(pred); wh["body"] = JsonValue(std::move(seqo));
+            loop_body = JsonValue(std::move(wh));
+        } else if (term_op == "each") {
+            if (term.items.size() != 2) throw ValidationError("each requires (each (lam (x) body))");
+            returns_acc = false;
+            loop_body = apply_lam_or_fn(term.items[1], cur_var);
+        } else {
+            throw ValidationError("Unknown pipeline terminal: " + term_op);
+        }
+
+        // Wrap mid_steps from back to front
+        for (size_t i = mid_steps.size(); i-- > 0;) {
+            const auto& st = *mid_steps[i];
+            const std::string& sop = st.items[0].text;
+            if (sop == "filter") {
+                if (st.items.size() != 2) throw ValidationError("filter requires 1 predicate");
+                JsonObject wh; wh["op"] = JsonValue(std::string("when"));
+                wh["cond"] = apply_lam_or_fn(st.items[1], cur_var);
+                wh["body"] = std::move(loop_body);
+                loop_body = JsonValue(std::move(wh));
+            } else if (sop == "map") {
+                if (st.items.size() != 2) throw ValidationError("map requires 1 mapper");
+                JsonObject lo; lo["op"] = JsonValue(std::string("let"));
+                lo["name"] = JsonValue(cur_var);
+                lo["value"] = apply_lam_or_fn(st.items[1], cur_var);
+                lo["in"] = std::move(loop_body);
+                loop_body = JsonValue(std::move(lo));
+            } else if (sop == "take") {
+                JsonObject seqo; seqo["op"] = JsonValue(std::string("seq"));
+                JsonArray sts;
+                sts.push_back(make_cset("+=", take_var, make_lit("Int", JsonValue(int64_t(1)))));
+                sts.push_back(std::move(loop_body));
+                seqo["steps"] = JsonValue(std::move(sts));
+                JsonObject lt; lt["op"] = JsonValue(std::string("lt"));
+                lt["left"] = make_var(take_var); lt["right"] = take_limit;
+                JsonObject brk; brk["op"] = JsonValue(std::string("break"));
+                JsonObject ifo; ifo["op"] = JsonValue(std::string("if"));
+                ifo["cond"] = JsonValue(std::move(lt)); ifo["then"] = JsonValue(std::move(seqo)); ifo["else"] = JsonValue(std::move(brk));
+                loop_body = JsonValue(std::move(ifo));
+            } else {
+                throw ValidationError("Unknown pipeline step: " + sop);
+            }
+        }
+
+        // Bind cur_var = (at src_var idx_var)
+        JsonObject at_expr;
+        at_expr["op"] = JsonValue(std::string("arr_get"));
+        at_expr["arr"] = make_var(src_var);
+        at_expr["idx"] = make_var(idx_var);
+        JsonObject bind_cur;
+        bind_cur["op"] = JsonValue(std::string("let"));
+        bind_cur["name"] = JsonValue(cur_var);
+        bind_cur["value"] = JsonValue(std::move(at_expr));
+        bind_cur["in"] = std::move(loop_body);
+
+        // (for idx_var 0 (len src_var) bind_cur)
+        JsonObject len_expr; len_expr["op"] = JsonValue(std::string("len")); len_expr["arg"] = make_var(src_var);
+        JsonObject for_expr;
+        for_expr["op"] = JsonValue(std::string("for"));
+        for_expr["var"] = JsonValue(idx_var);
+        for_expr["start"] = make_lit("Int", JsonValue(int64_t(0)));
+        for_expr["end"] = JsonValue(std::move(len_expr));
+        for_expr["body"] = JsonValue(std::move(bind_cur));
+
+        // Assemble outer let/seq
+        JsonValue body_after_acc;
+        if (returns_acc) {
+            JsonObject seqo; seqo["op"] = JsonValue(std::string("seq"));
+            JsonArray sts; sts.push_back(JsonValue(std::move(for_expr))); sts.push_back(make_var(acc_var));
+            seqo["steps"] = JsonValue(std::move(sts));
+            body_after_acc = JsonValue(std::move(seqo));
+        } else {
+            body_after_acc = JsonValue(std::move(for_expr));
+        }
+
+        if (has_take) {
+            JsonObject lt; lt["op"] = JsonValue(std::string("let"));
+            lt["name"] = JsonValue(take_var); lt["value"] = make_lit("Int", JsonValue(int64_t(0)));
+            lt["in"] = std::move(body_after_acc);
+            body_after_acc = JsonValue(std::move(lt));
+        }
+        if (returns_acc) {
+            JsonObject la; la["op"] = JsonValue(std::string("let"));
+            la["name"] = JsonValue(acc_var); la["value"] = std::move(init_acc);
+            la["in"] = std::move(body_after_acc);
+            body_after_acc = JsonValue(std::move(la));
+        }
+        JsonObject ls; ls["op"] = JsonValue(std::string("let"));
+        ls["name"] = JsonValue(src_var); ls["value"] = sexpr_to_expr(items[1]);
+        ls["in"] = std::move(body_after_acc);
+        return JsonValue(std::move(ls));
+    }
+
     static JsonValue sexpr_to_expr(const SExpr& node) {
         if (node.kind == SExpr::Kind::Int)    return make_lit("Int", JsonValue(node.int_val));
         if (node.kind == SExpr::Kind::Float)  return make_lit("Float", JsonValue(node.float_val));
@@ -314,11 +609,14 @@ class SExprParser {
 
         static const std::set<std::string> bin_ops = {
             "add", "sub", "mul", "div", "mod", "pow", "eq", "neq", "lt", "lte", "gt", "gte", "and", "or",
-            "bit_and", "bit_or", "bit_xor", "shl", "shr", "min", "max"
+            "bit_and", "bit_or", "bit_xor", "shl", "shr", "min", "max",
+            "wadd", "wsub", "wmul", "divmod"
         };
         static const std::set<std::string> un_ops = {
             "abs", "to_float", "to_int", "str_len", "str_upper", "str_lower", "int_to_str", "float_to_str",
-            "not", "print", "arr_len", "len", "bit_not", "sqrt", "sb_str"
+            "not", "print", "arr_len", "len", "bit_not", "sqrt", "sb_str",
+            "popcnt", "clz", "sin", "cos", "tan", "exp", "log", "floor", "ceil", "round",
+            "trim", "bytes_len", "read_text", "read_bytes", "file_exists", "hash", "scan_lines"
         };
         static const std::set<std::string> cset_ops = {
             "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^="
@@ -529,6 +827,257 @@ class SExprParser {
             return JsonValue(std::move(obj));
         }
 
+        // Phase 2: Cast, clamp, Vec<T>, Arr<T,N>, Slice<T>, StrView, struct/enum/Tuple, Opt/Res/?/match, Map/Set
+        if (op == "as") {
+            if (node.items.size() != 3) throw ValidationError("as requires (as Type expr)");
+            obj["op"] = JsonValue(std::string("cast"));
+            obj["type"] = JsonValue(sexpr_to_type_str(node.items[1]));
+            obj["arg"] = sexpr_to_expr(node.items[2]);
+            return JsonValue(std::move(obj));
+        }
+        if (op == "clamp") {
+            if (node.items.size() != 4) throw ValidationError("clamp requires (clamp val lo hi)");
+            obj["op"] = JsonValue(op);
+            obj["val"] = sexpr_to_expr(node.items[1]);
+            obj["lo"] = sexpr_to_expr(node.items[2]);
+            obj["hi"] = sexpr_to_expr(node.items[3]);
+            return JsonValue(std::move(obj));
+        }
+        if (op == "vec_new") {
+            if (node.items.size() != 4) throw ValidationError("vec_new requires (vec_new T size init)");
+            obj["op"] = JsonValue(op);
+            obj["elem_type"] = JsonValue(sexpr_to_type_str(node.items[1]));
+            obj["size"] = sexpr_to_expr(node.items[2]);
+            obj["init"] = sexpr_to_expr(node.items[3]);
+            return JsonValue(std::move(obj));
+        }
+        if (op == "vec_lit" || op == "arr_fixed") {
+            if (node.items.size() < 2) throw ValidationError(op + " requires (" + op + " T items...)");
+            obj["op"] = JsonValue(op);
+            obj["elem_type"] = JsonValue(sexpr_to_type_str(node.items[1]));
+            JsonArray items;
+            for (size_t i = 2; i < node.items.size(); ++i) items.push_back(sexpr_to_expr(node.items[i]));
+            obj["items"] = JsonValue(std::move(items));
+            return JsonValue(std::move(obj));
+        }
+        if (op == "vec_push") {
+            if (node.items.size() != 3) throw ValidationError("vec_push requires (vec_push vec val)");
+            obj["op"] = JsonValue(op);
+            obj["vec"] = sexpr_to_expr(node.items[1]);
+            obj["val"] = sexpr_to_expr(node.items[2]);
+            return JsonValue(std::move(obj));
+        }
+        if (op == "vec_pop") {
+            if (node.items.size() != 2) throw ValidationError("vec_pop requires (vec_pop vec)");
+            obj["op"] = JsonValue(op);
+            obj["arg"] = sexpr_to_expr(node.items[1]);
+            return JsonValue(std::move(obj));
+        }
+        if (op == "slice_of" || op == "strv") {
+            if (node.items.size() != 4) throw ValidationError(op + " requires (" + op + " src start end)");
+            obj["op"] = JsonValue(op);
+            obj["src"] = sexpr_to_expr(node.items[1]);
+            obj["start"] = sexpr_to_expr(node.items[2]);
+            obj["end"] = sexpr_to_expr(node.items[3]);
+            return JsonValue(std::move(obj));
+        }
+        if (op == "make") {
+            if (node.items.size() < 2) throw ValidationError("make requires (make StructType args...)");
+            obj["op"] = JsonValue(std::string("struct_new"));
+            obj["type"] = JsonValue(sexpr_to_type_str(node.items[1]));
+            JsonArray args;
+            for (size_t i = 2; i < node.items.size(); ++i) args.push_back(sexpr_to_expr(node.items[i]));
+            obj["args"] = JsonValue(std::move(args));
+            return JsonValue(std::move(obj));
+        }
+        if (op == "field_get") {
+            if (node.items.size() != 3 || node.items[2].kind != SExpr::Kind::Symbol)
+                throw ValidationError(". requires (. obj field)");
+            obj["op"] = JsonValue(op);
+            obj["obj"] = sexpr_to_expr(node.items[1]);
+            obj["field"] = JsonValue(node.items[2].text);
+            return JsonValue(std::move(obj));
+        }
+        if (op == "with") {
+            if (node.items.size() != 4 || node.items[2].kind != SExpr::Kind::Symbol)
+                throw ValidationError("with requires (with obj field val)");
+            obj["op"] = JsonValue(std::string("field_set"));
+            obj["obj"] = sexpr_to_expr(node.items[1]);
+            obj["field"] = JsonValue(node.items[2].text);
+            obj["val"] = sexpr_to_expr(node.items[3]);
+            return JsonValue(std::move(obj));
+        }
+        if (op == "tup") {
+            if (node.items.size() < 2) throw ValidationError("tup requires at least 1 element");
+            obj["op"] = JsonValue(std::string("tup_new"));
+            JsonArray items;
+            for (size_t i = 1; i < node.items.size(); ++i) items.push_back(sexpr_to_expr(node.items[i]));
+            obj["items"] = JsonValue(std::move(items));
+            return JsonValue(std::move(obj));
+        }
+        if (op == "tup_get") {
+            if (node.items.size() != 3 || node.items[2].kind != SExpr::Kind::Int)
+                throw ValidationError("tup_get requires (tup_get tup idx_int)");
+            obj["op"] = JsonValue(op);
+            obj["tup"] = sexpr_to_expr(node.items[1]);
+            obj["idx"] = JsonValue(node.items[2].int_val);
+            return JsonValue(std::move(obj));
+        }
+        if (op == "some" || op == "ok" || op == "err") {
+            if (node.items.size() != 2) throw ValidationError(op + " requires 1 arg");
+            obj["op"] = JsonValue(op == "some" ? std::string("opt_some") : (op == "ok" ? std::string("res_ok") : std::string("res_err")));
+            obj["arg"] = sexpr_to_expr(node.items[1]);
+            return JsonValue(std::move(obj));
+        }
+        if (op == "none") {
+            if (node.items.size() != 2) throw ValidationError("none requires (none T)");
+            obj["op"] = JsonValue(std::string("opt_none"));
+            obj["elem_type"] = JsonValue(sexpr_to_type_str(node.items[1]));
+            return JsonValue(std::move(obj));
+        }
+        if (op == "variant") {
+            if (node.items.size() < 3 || node.items[1].kind != SExpr::Kind::Symbol || node.items[2].kind != SExpr::Kind::Symbol)
+                throw ValidationError("variant requires (variant EnumName VariantName args...)");
+            obj["op"] = JsonValue(std::string("enum_new"));
+            obj["enum"] = JsonValue(node.items[1].text);
+            obj["variant"] = JsonValue(node.items[2].text);
+            JsonArray args;
+            for (size_t i = 3; i < node.items.size(); ++i) args.push_back(sexpr_to_expr(node.items[i]));
+            obj["args"] = JsonValue(std::move(args));
+            return JsonValue(std::move(obj));
+        }
+        if (op.find("::") != std::string::npos) {
+            size_t sep = op.find("::");
+            obj["op"] = JsonValue(std::string("enum_new"));
+            obj["enum"] = JsonValue(op.substr(0, sep));
+            obj["variant"] = JsonValue(op.substr(sep + 2));
+            JsonArray args;
+            for (size_t i = 1; i < node.items.size(); ++i) args.push_back(sexpr_to_expr(node.items[i]));
+            obj["args"] = JsonValue(std::move(args));
+            return JsonValue(std::move(obj));
+        }
+        if (op == "try_unwrap") {
+            if (node.items.size() != 2) throw ValidationError("? requires (? expr)");
+            obj["op"] = JsonValue(op);
+            obj["arg"] = sexpr_to_expr(node.items[1]);
+            return JsonValue(std::move(obj));
+        }
+        if (op == "match") {
+            if (node.items.size() < 3) throw ValidationError("match requires (match target arms...)");
+            obj["op"] = JsonValue(op);
+            obj["target"] = sexpr_to_expr(node.items[1]);
+            JsonArray arms;
+            for (size_t i = 2; i < node.items.size(); ++i) {
+                const auto& arm = node.items[i];
+                if (arm.kind != SExpr::Kind::List || (arm.items.size() != 2 && arm.items.size() != 3))
+                    throw ValidationError("match arm must be (pat body) or (pat (when guard) body)");
+                JsonObject ao;
+                ao["pat"] = sexpr_to_pattern(arm.items[0]);
+                if (arm.items.size() == 3) {
+                    const auto& g = arm.items[1];
+                    if (g.kind != SExpr::Kind::List || g.items.size() != 2 || g.items[0].text != "when")
+                        throw ValidationError("match guard must be (when cond)");
+                    ao["guard"] = sexpr_to_expr(g.items[1]);
+                    ao["body"] = sexpr_to_expr(arm.items[2]);
+                } else {
+                    ao["body"] = sexpr_to_expr(arm.items[1]);
+                }
+                arms.push_back(JsonValue(std::move(ao)));
+            }
+            obj["arms"] = JsonValue(std::move(arms));
+            return JsonValue(std::move(obj));
+        }
+        if (op == "map_new") {
+            if (node.items.size() != 3) throw ValidationError("map_new requires (map_new K V)");
+            obj["op"] = JsonValue(op);
+            obj["key_type"] = JsonValue(sexpr_to_type_str(node.items[1]));
+            obj["val_type"] = JsonValue(sexpr_to_type_str(node.items[2]));
+            return JsonValue(std::move(obj));
+        }
+        if (op == "map_get" || op == "map_has" || op == "map_del") {
+            if (node.items.size() != 3) throw ValidationError(op + " requires 2 args");
+            obj["op"] = JsonValue(op);
+            obj["map"] = sexpr_to_expr(node.items[1]);
+            obj["key"] = sexpr_to_expr(node.items[2]);
+            return JsonValue(std::move(obj));
+        }
+        if (op == "map_put") {
+            if (node.items.size() != 4) throw ValidationError("map_put requires (map_put m k v)");
+            obj["op"] = JsonValue(op);
+            obj["map"] = sexpr_to_expr(node.items[1]);
+            obj["key"] = sexpr_to_expr(node.items[2]);
+            obj["val"] = sexpr_to_expr(node.items[3]);
+            return JsonValue(std::move(obj));
+        }
+        if (op == "madd") {
+            if (node.items.size() != 4) throw ValidationError("madd requires (madd m k delta)");
+            obj["op"] = JsonValue(op);
+            obj["map"] = sexpr_to_expr(node.items[1]);
+            obj["key"] = sexpr_to_expr(node.items[2]);
+            obj["delta"] = sexpr_to_expr(node.items[3]);
+            return JsonValue(std::move(obj));
+        }
+        if (op == "set_new") {
+            if (node.items.size() != 2) throw ValidationError("set_new requires (set_new T)");
+            obj["op"] = JsonValue(op);
+            obj["elem_type"] = JsonValue(sexpr_to_type_str(node.items[1]));
+            return JsonValue(std::move(obj));
+        }
+        if (op == "set_add" || op == "set_has" || op == "set_del") {
+            if (node.items.size() != 3) throw ValidationError(op + " requires 2 args");
+            obj["op"] = JsonValue(op);
+            obj["set"] = sexpr_to_expr(node.items[1]);
+            obj["val"] = sexpr_to_expr(node.items[2]);
+            return JsonValue(std::move(obj));
+        }
+
+        // Phase 3: Stream fusion pipe |>, text/regex/bytes/fs primitives
+        if (op == "pipe") {
+            return desugar_pipe(node.items);
+        }
+        if (op == "fields" || op == "split" || op == "join" || op == "re_match" || op == "re_find" ||
+            op == "bytes_get" || op == "write_text" || op == "write_bytes") {
+            if (node.items.size() != 3) throw ValidationError(op + " requires 2 args");
+            obj["op"] = JsonValue(op);
+            obj["a"] = sexpr_to_expr(node.items[1]);
+            obj["b"] = sexpr_to_expr(node.items[2]);
+            return JsonValue(std::move(obj));
+        }
+        if (op == "re_sub" || op == "bytes_set" || op == "pack" || op == "unpack") {
+            if (node.items.size() != 4) throw ValidationError(op + " requires 3 args");
+            obj["op"] = JsonValue(op);
+            obj["a"] = sexpr_to_expr(node.items[1]);
+            obj["b"] = sexpr_to_expr(node.items[2]);
+            obj["c"] = sexpr_to_expr(node.items[3]);
+            return JsonValue(std::move(obj));
+        }
+        if (op == "bytes_new") {
+            if (node.items.size() != 2) throw ValidationError("bytes_new requires (bytes_new size)");
+            obj["op"] = JsonValue(op);
+            obj["arg"] = sexpr_to_expr(node.items[1]);
+            return JsonValue(std::move(obj));
+        }
+        if (op == "sort") {
+            if (node.items.size() != 2) throw ValidationError("sort requires (sort vec)");
+            obj["op"] = JsonValue(op);
+            obj["arg"] = sexpr_to_expr(node.items[1]);
+            return JsonValue(std::move(obj));
+        }
+        if (op == "call_t") {
+            // Explicit generic call: (call_t fn (T1 T2) args...)
+            if (node.items.size() < 3 || node.items[1].kind != SExpr::Kind::Symbol || node.items[2].kind != SExpr::Kind::List)
+                throw ValidationError("call_t requires (call_t fn (T1 ...) args...)");
+            obj["op"] = JsonValue(std::string("call"));
+            obj["fn"] = JsonValue(node.items[1].text);
+            JsonArray targs;
+            for (const auto& t : node.items[2].items) targs.push_back(JsonValue(sexpr_to_type_str(t)));
+            obj["type_args"] = JsonValue(std::move(targs));
+            JsonArray args;
+            for (size_t i = 3; i < node.items.size(); ++i) args.push_back(sexpr_to_expr(node.items[i]));
+            obj["args"] = JsonValue(std::move(args));
+            return JsonValue(std::move(obj));
+        }
+
         // Default: function call
         obj["op"] = JsonValue(std::string("call"));
         obj["fn"] = JsonValue(node.items[0].text);
@@ -551,7 +1100,12 @@ public:
         prog["ailang_version"] = JsonValue(std::string("0.1"));
         prog["module"] = JsonValue(root.items[1].text);
         JsonObject fns;
+        JsonObject structs;
+        JsonObject enums;
+        JsonObject type_aliases;
+        JsonArray uses;
         JsonArray tests;
+        JsonArray props;
 
         for (size_t i = 2; i < root.items.size(); ++i) {
             const auto& item = root.items[i];
@@ -559,25 +1113,86 @@ public:
                 throw ValidationError("Invalid top-level form in module");
             const std::string& head = item.items[0].text;
 
-            if (head == "fn") {
+            if (head == "use") {
+                if (item.items.size() != 2) throw ValidationError("Invalid use form");
+                uses.push_back(JsonValue(item.items[1].text));
+            } else if (head == "type") {
+                if (item.items.size() != 3 || item.items[1].kind != SExpr::Kind::Symbol)
+                    throw ValidationError("type requires (type Alias Target)");
+                type_aliases[item.items[1].text] = JsonValue(sexpr_to_type_str(item.items[2]));
+            } else if (head == "struct") {
+                if (item.items.size() < 3 || item.items[1].kind != SExpr::Kind::Symbol)
+                    throw ValidationError("struct requires (struct Name (field Type)...)");
+                JsonObject sobj;
+                size_t fidx = 2;
+                // Optional generic type params: ((T) (U)) or (type_params T U)
+                JsonArray tparams;
+                if (item.items[2].kind == SExpr::Kind::List && !item.items[2].items.empty() &&
+                    item.items[2].items[0].kind == SExpr::Kind::Symbol && item.items[2].items[0].text == "type_params") {
+                    for (size_t k = 1; k < item.items[2].items.size(); ++k)
+                        tparams.push_back(JsonValue(item.items[2].items[k].text));
+                    fidx = 3;
+                }
+                sobj["type_params"] = JsonValue(std::move(tparams));
+                JsonArray fields;
+                for (size_t k = fidx; k < item.items.size(); ++k) {
+                    const auto& f = item.items[k];
+                    if (f.kind != SExpr::Kind::List || f.items.size() != 2 || f.items[0].kind != SExpr::Kind::Symbol)
+                        throw ValidationError("Invalid struct field in " + item.items[1].text);
+                    JsonObject fo;
+                    fo["name"] = JsonValue(f.items[0].text);
+                    fo["type"] = JsonValue(sexpr_to_type_str(f.items[1]));
+                    fields.push_back(JsonValue(std::move(fo)));
+                }
+                sobj["fields"] = JsonValue(std::move(fields));
+                structs[item.items[1].text] = JsonValue(std::move(sobj));
+            } else if (head == "enum") {
+                if (item.items.size() < 3 || item.items[1].kind != SExpr::Kind::Symbol)
+                    throw ValidationError("enum requires (enum Name (Variant T...)...)");
+                JsonObject eobj;
+                JsonArray variants;
+                for (size_t k = 2; k < item.items.size(); ++k) {
+                    const auto& v = item.items[k];
+                    if (v.kind != SExpr::Kind::List || v.items.empty() || v.items[0].kind != SExpr::Kind::Symbol)
+                        throw ValidationError("Invalid enum variant in " + item.items[1].text);
+                    JsonObject vo;
+                    vo["name"] = JsonValue(v.items[0].text);
+                    JsonArray vtypes;
+                    for (size_t t = 1; t < v.items.size(); ++t) vtypes.push_back(JsonValue(sexpr_to_type_str(v.items[t])));
+                    vo["types"] = JsonValue(std::move(vtypes));
+                    variants.push_back(JsonValue(std::move(vo)));
+                }
+                eobj["variants"] = JsonValue(std::move(variants));
+                enums[item.items[1].text] = JsonValue(std::move(eobj));
+            } else if (head == "fn") {
                 if (item.items.size() < 5) throw ValidationError("Invalid fn form");
                 const std::string& fn_name = item.items[1].text;
                 JsonObject fn_obj;
+                size_t idx = 2;
+                JsonArray tparams;
+                if (item.items[idx].kind == SExpr::Kind::List && !item.items[idx].items.empty() &&
+                    item.items[idx].items[0].kind == SExpr::Kind::Symbol && item.items[idx].items[0].text == "type_params") {
+                    for (size_t k = 1; k < item.items[idx].items.size(); ++k)
+                        tparams.push_back(JsonValue(item.items[idx].items[k].text));
+                    ++idx;
+                }
+                fn_obj["type_params"] = JsonValue(std::move(tparams));
 
                 JsonArray params;
-                for (const auto& p : item.items[2].items) {
+                for (const auto& p : item.items[idx].items) {
                     if (p.kind != SExpr::Kind::List || p.items.size() != 2)
                         throw ValidationError("Invalid param in " + fn_name);
                     JsonObject po;
                     po["name"] = JsonValue(p.items[0].text);
-                    po["type"] = JsonValue(canonical_type(p.items[1].text));
+                    po["type"] = JsonValue(sexpr_to_type_str(p.items[1]));
                     params.push_back(JsonValue(std::move(po)));
                 }
                 fn_obj["params"] = JsonValue(std::move(params));
-                fn_obj["returns"] = JsonValue(canonical_type(item.items[3].text));
+                ++idx;
+                fn_obj["returns"] = JsonValue(sexpr_to_type_str(item.items[idx]));
+                ++idx;
 
                 JsonArray effects;
-                size_t idx = 4;
                 if (idx < item.items.size() && item.items[idx].kind == SExpr::Kind::List &&
                     !item.items[idx].items.empty() && item.items[idx].items[0].text == "eff") {
                     const auto& eff_list = item.items[idx];
@@ -618,6 +1233,23 @@ public:
                 tc["args"] = JsonValue(std::move(args));
                 tc["expect"] = sexpr_to_expr(item.items[3]);
                 tests.push_back(JsonValue(std::move(tc)));
+            } else if (head == "prop") {
+                if (item.items.size() != 4 || item.items[1].kind != SExpr::Kind::Symbol || item.items[2].kind != SExpr::Kind::List)
+                    throw ValidationError("prop requires (prop name ((x Type)...) body)");
+                JsonObject pr;
+                pr["name"] = JsonValue(item.items[1].text);
+                JsonArray pparams;
+                for (const auto& p : item.items[2].items) {
+                    if (p.kind != SExpr::Kind::List || p.items.size() != 2)
+                        throw ValidationError("Invalid param in prop " + item.items[1].text);
+                    JsonObject po;
+                    po["name"] = JsonValue(p.items[0].text);
+                    po["type"] = JsonValue(sexpr_to_type_str(p.items[1]));
+                    pparams.push_back(JsonValue(std::move(po)));
+                }
+                pr["params"] = JsonValue(std::move(pparams));
+                pr["body"] = sexpr_to_expr(item.items[3]);
+                props.push_back(JsonValue(std::move(pr)));
             } else if (head == "entry") {
                 if (item.items.size() != 2) throw ValidationError("Invalid entry form");
                 prog["entry"] = JsonValue(item.items[1].text);
@@ -625,13 +1257,18 @@ public:
                 throw ValidationError("Unknown module item: " + head);
             }
         }
+        prog["uses"] = JsonValue(std::move(uses));
+        prog["types"] = JsonValue(std::move(type_aliases));
+        prog["structs"] = JsonValue(std::move(structs));
+        prog["enums"] = JsonValue(std::move(enums));
         prog["functions"] = JsonValue(std::move(fns));
         prog["tests"] = JsonValue(std::move(tests));
+        prog["props"] = JsonValue(std::move(props));
         return JsonValue(std::move(prog));
     }
 };
 
-inline JsonValue load_program_auto(const std::string& path, const std::string& src) {
+inline JsonValue parse_module_raw(const std::string& path, const std::string& src) {
     if ((path.size() >= 4 && path.substr(path.size() - 4) == ".tsl") ||
         (path.size() >= 4 && path.substr(path.size() - 4) == ".ail") ||
         (path.size() >= 12 && path.substr(path.size() - 12) == ".compact.ail")) {
@@ -643,6 +1280,262 @@ inline JsonValue load_program_auto(const std::string& path, const std::string& s
         break;
     }
     return JsonParser(src).parse();
+}
+
+inline void resolve_uses_rec(JsonObject& root_obj, const std::filesystem::path& base_dir,
+                             std::set<std::string>& visited, const JsonValue& cur_mod) {
+    if (!cur_mod.has("uses")) return;
+    for (const auto& u : cur_mod.get("uses").as_array()) {
+        std::string target = u.as_string();
+        std::filesystem::path p = base_dir / target;
+        if (!std::filesystem::exists(p) && p.extension().empty()) {
+            if (std::filesystem::exists(p.string() + ".ail")) p = p.string() + ".ail";
+            else if (std::filesystem::exists(p.string() + ".tsl")) p = p.string() + ".tsl";
+        }
+        std::string canon = std::filesystem::weakly_canonical(p).string();
+        if (visited.count(canon)) continue;
+        visited.insert(canon);
+        std::ifstream ifs(p);
+        if (!ifs) throw ValidationError("Cannot open imported module: " + p.string());
+        std::ostringstream ss;
+        ss << ifs.rdbuf();
+        JsonValue imp = parse_module_raw(p.string(), ss.str());
+        resolve_uses_rec(root_obj, p.parent_path(), visited, imp);
+
+        auto merge_obj = [](JsonObject& dst, const JsonValue& src_map) {
+            if (!src_map.is_object()) return;
+            for (const auto& [k, v] : src_map.as_object()) {
+                if (!dst.count(k)) dst[k] = v;
+            }
+        };
+        if (imp.has("types")) {
+            JsonObject m = root_obj["types"].is_object() ? root_obj["types"].as_object() : JsonObject{};
+            merge_obj(m, imp.get("types"));
+            root_obj["types"] = JsonValue(std::move(m));
+        }
+        if (imp.has("structs")) {
+            JsonObject m = root_obj["structs"].is_object() ? root_obj["structs"].as_object() : JsonObject{};
+            merge_obj(m, imp.get("structs"));
+            root_obj["structs"] = JsonValue(std::move(m));
+        }
+        if (imp.has("enums")) {
+            JsonObject m = root_obj["enums"].is_object() ? root_obj["enums"].as_object() : JsonObject{};
+            merge_obj(m, imp.get("enums"));
+            root_obj["enums"] = JsonValue(std::move(m));
+        }
+        if (imp.has("functions")) {
+            JsonObject m = root_obj["functions"].is_object() ? root_obj["functions"].as_object() : JsonObject{};
+            merge_obj(m, imp.get("functions"));
+            root_obj["functions"] = JsonValue(std::move(m));
+        }
+    }
+}
+
+inline std::string sanitize_mangle(const std::string& t) {
+    std::string out;
+    for (char c : t) {
+        if (std::isalnum(static_cast<unsigned char>(c)) || c == '_') out += c;
+        else if (c == ' ') out += '_';
+    }
+    return out;
+}
+
+inline std::string subst_type_str(const std::string& t, const std::map<std::string, std::string>& sub) {
+    auto it = sub.find(t);
+    if (it != sub.end()) return it->second;
+    if (t.size() >= 2 && t.front() == '(' && t.back() == ')') {
+        auto parts = split_type_args(t.substr(1, t.size() - 2));
+        if (parts.empty()) return t;
+        std::string out = "(" + parts[0];
+        for (size_t i = 1; i < parts.size(); ++i) out += " " + subst_type_str(parts[i], sub);
+        return canonical_type(out + ")");
+    }
+    return t;
+}
+
+inline JsonValue subst_expr_types(const JsonValue& expr, const std::map<std::string, std::string>& sub) {
+    if (expr.is_array()) {
+        JsonArray arr;
+        for (const auto& x : expr.as_array()) arr.push_back(subst_expr_types(x, sub));
+        return JsonValue(std::move(arr));
+    }
+    if (!expr.is_object()) return expr;
+    JsonObject obj = expr.as_object();
+    for (auto& [k, v] : obj) {
+        if ((k == "type" || k == "elem_type" || k == "key_type" || k == "val_type") && v.is_string()) {
+            v = JsonValue(subst_type_str(v.as_string(), sub));
+        } else if (k == "type_args" && v.is_array()) {
+            JsonArray arr;
+            for (const auto& ta : v.as_array()) arr.push_back(JsonValue(subst_type_str(ta.as_string(), sub)));
+            v = JsonValue(std::move(arr));
+        } else {
+            v = subst_expr_types(v, sub);
+        }
+    }
+    return JsonValue(std::move(obj));
+}
+
+inline void monomorphize_program(JsonObject& prog_obj) {
+    if (!prog_obj["functions"].is_object()) return;
+    JsonObject fns = prog_obj["functions"].as_object();
+    JsonObject structs = prog_obj.count("structs") && prog_obj["structs"].is_object()
+                             ? prog_obj["structs"].as_object() : JsonObject{};
+
+    // Collect generic templates
+    std::map<std::string, JsonValue> gen_fns;
+    for (auto it = fns.begin(); it != fns.end();) {
+        if (it->second.has("type_params") && !it->second.get("type_params").as_array().empty()) {
+            gen_fns[it->first] = it->second;
+            it = fns.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    std::map<std::string, JsonValue> gen_structs;
+    for (auto it = structs.begin(); it != structs.end();) {
+        if (it->second.has("type_params") && !it->second.get("type_params").as_array().empty()) {
+            gen_structs[it->first] = it->second;
+            it = structs.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    if (gen_fns.empty() && gen_structs.empty()) return;
+
+    auto inst_struct_type = [&](const std::string& t, auto& self_ref) -> std::string {
+        if (t.size() >= 2 && t.front() == '(' && t.back() == ')') {
+            auto parts = split_type_args(t.substr(1, t.size() - 2));
+            if (!parts.empty() && gen_structs.count(parts[0])) {
+                const auto& tpl = gen_structs[parts[0]];
+                const auto& tps = tpl.get("type_params").as_array();
+                if (parts.size() - 1 != tps.size())
+                    throw ValidationError("Generic struct type arg count mismatch: " + t);
+                std::map<std::string, std::string> sub;
+                std::string mname = parts[0];
+                for (size_t i = 0; i < tps.size(); ++i) {
+                    std::string ct = self_ref(parts[i + 1], self_ref);
+                    sub[tps[i].as_string()] = ct;
+                    mname += "__" + sanitize_mangle(ct);
+                }
+                if (!structs.count(mname)) {
+                    JsonObject ns;
+                    JsonArray nf;
+                    for (const auto& f : tpl.get("fields").as_array()) {
+                        JsonObject fo = f.as_object();
+                        fo["type"] = JsonValue(self_ref(subst_type_str(fo["type"].as_string(), sub), self_ref));
+                        nf.push_back(JsonValue(std::move(fo)));
+                    }
+                    ns["fields"] = JsonValue(std::move(nf));
+                    structs[mname] = JsonValue(std::move(ns));
+                }
+                return mname;
+            }
+            std::string out = "(" + parts[0];
+            for (size_t i = 1; i < parts.size(); ++i) out += " " + self_ref(parts[i], self_ref);
+            return out + ")";
+        }
+        return t;
+    };
+
+    std::function<JsonValue(const JsonValue&)> rewrite_expr = [&](const JsonValue& e) -> JsonValue {
+        if (e.is_array()) {
+            JsonArray arr;
+            for (const auto& x : e.as_array()) arr.push_back(rewrite_expr(x));
+            return JsonValue(std::move(arr));
+        }
+        if (!e.is_object()) return e;
+        JsonObject obj = e.as_object();
+        for (auto& [k, v] : obj) {
+            if ((k == "type" || k == "elem_type" || k == "key_type" || k == "val_type") && v.is_string()) {
+                v = JsonValue(inst_struct_type(v.as_string(), inst_struct_type));
+            } else if (k == "type_args" && v.is_array()) {
+                JsonArray arr;
+                for (const auto& ta : v.as_array()) arr.push_back(JsonValue(inst_struct_type(ta.as_string(), inst_struct_type)));
+                v = JsonValue(std::move(arr));
+            } else {
+                v = rewrite_expr(v);
+            }
+        }
+        if (obj.count("op") && obj["op"].as_string() == "call" && obj.count("type_args")) {
+            std::string fn = obj["fn"].as_string();
+            if (gen_fns.count(fn)) {
+                const auto& tpl = gen_fns[fn];
+                const auto& tps = tpl.get("type_params").as_array();
+                const auto& targs = obj["type_args"].as_array();
+                if (tps.size() != targs.size())
+                    throw ValidationError("Generic fn type arg count mismatch: " + fn);
+                std::map<std::string, std::string> sub;
+                std::string mname = fn;
+                for (size_t i = 0; i < tps.size(); ++i) {
+                    std::string ct = inst_struct_type(targs[i].as_string(), inst_struct_type);
+                    sub[tps[i].as_string()] = ct;
+                    mname += "__" + sanitize_mangle(ct);
+                }
+                if (!fns.count(mname)) {
+                    JsonObject nf = tpl.as_object();
+                    nf.erase("type_params");
+                    JsonArray np;
+                    for (const auto& p : nf["params"].as_array()) {
+                        JsonObject po = p.as_object();
+                        po["type"] = JsonValue(inst_struct_type(subst_type_str(po["type"].as_string(), sub), inst_struct_type));
+                        np.push_back(JsonValue(std::move(po)));
+                    }
+                    nf["params"] = JsonValue(std::move(np));
+                    nf["returns"] = JsonValue(inst_struct_type(subst_type_str(nf["returns"].as_string(), sub), inst_struct_type));
+                    nf["body"] = rewrite_expr(subst_expr_types(nf["body"], sub));
+                    if (nf.count("pre")) nf["pre"] = rewrite_expr(subst_expr_types(nf["pre"], sub));
+                    if (nf.count("post")) nf["post"] = rewrite_expr(subst_expr_types(nf["post"], sub));
+                    fns[mname] = JsonValue(std::move(nf));
+                }
+                obj["fn"] = JsonValue(mname);
+                obj.erase("type_args");
+            }
+        }
+        return JsonValue(std::move(obj));
+    };
+
+    // Rewrite existing concrete functions
+    std::vector<std::string> concrete_names;
+    for (const auto& [k, _] : fns) concrete_names.push_back(k);
+    for (const auto& name : concrete_names) {
+        JsonObject fobj = fns[name].as_object();
+        JsonArray np;
+        if (fobj.count("params")) {
+            for (const auto& p : fobj["params"].as_array()) {
+                JsonObject po = p.as_object();
+                po["type"] = JsonValue(inst_struct_type(po["type"].as_string(), inst_struct_type));
+                np.push_back(JsonValue(std::move(po)));
+            }
+            fobj["params"] = JsonValue(std::move(np));
+        }
+        fobj["returns"] = JsonValue(inst_struct_type(fobj["returns"].as_string(), inst_struct_type));
+        fobj["body"] = rewrite_expr(fobj["body"]);
+        if (fobj.count("pre")) fobj["pre"] = rewrite_expr(fobj["pre"]);
+        if (fobj.count("post")) fobj["post"] = rewrite_expr(fobj["post"]);
+        fns[name] = JsonValue(std::move(fobj));
+    }
+    if (prog_obj.count("tests") && prog_obj["tests"].is_array()) {
+        JsonArray nt;
+        for (const auto& tc : prog_obj["tests"].as_array()) nt.push_back(rewrite_expr(tc));
+        prog_obj["tests"] = JsonValue(std::move(nt));
+    }
+    prog_obj["functions"] = JsonValue(std::move(fns));
+    prog_obj["structs"] = JsonValue(std::move(structs));
+}
+
+inline JsonValue load_program_auto(const std::string& path, const std::string& src) {
+    JsonValue prog = parse_module_raw(path, src);
+    if (prog.is_object()) {
+        JsonObject obj = prog.as_object();
+        std::set<std::string> visited;
+        if (!path.empty()) visited.insert(std::filesystem::weakly_canonical(path).string());
+        std::filesystem::path base_dir = path.empty() ? std::filesystem::current_path() : std::filesystem::path(path).parent_path();
+        if (base_dir.empty()) base_dir = std::filesystem::current_path();
+        resolve_uses_rec(obj, base_dir, visited, prog);
+        monomorphize_program(obj);
+        return JsonValue(std::move(obj));
+    }
+    return prog;
 }
 
 // Canonical S-expr formatter (`ailang fmt`)
@@ -695,7 +1588,12 @@ inline std::string format_expr(const JsonValue& expr, int indent) {
         const std::string& t = canonical_type(expr.get("type").as_string());
         const auto& v = expr.get("value");
         if (t == "Int") return std::to_string(v.as_int());
-        if (t == "Float") { std::ostringstream o; o << v.as_double(); return o.str(); }
+        if (t == "Float") {
+            std::ostringstream o; o << std::setprecision(17) << v.as_double();
+            std::string fs = o.str();
+            if (fs.find('.') == std::string::npos && fs.find('e') == std::string::npos && fs.find('E') == std::string::npos) fs += ".0";
+            return fs;
+        }
         if (t == "Str") return fmt_escape_str(v.as_string());
         return v.as_bool() ? "true" : "false";
     }
@@ -764,6 +1662,25 @@ inline std::string format_expr(const JsonValue& expr, int indent) {
     if (op == "arr_new") return "(vec " + format_expr(expr.get("size"), indent) + " " + format_expr(expr.get("init"), indent) + ")";
     if (op == "arr_get") return "(at " + format_expr(expr.get("arr"), indent) + " " + format_expr(expr.get("idx"), indent) + ")";
     if (op == "arr_set") return "(put " + format_expr(expr.get("arr"), indent) + " " + format_expr(expr.get("idx"), indent) + " " + format_expr(expr.get("val"), indent) + ")";
+    if (op == "wadd") return "(+% " + format_expr(expr.get("left"), indent) + " " + format_expr(expr.get("right"), indent) + ")";
+    if (op == "wsub") return "(-% " + format_expr(expr.get("left"), indent) + " " + format_expr(expr.get("right"), indent) + ")";
+    if (op == "wmul") return "(*% " + format_expr(expr.get("left"), indent) + " " + format_expr(expr.get("right"), indent) + ")";
+    if (op == "cast") return "(as " + short_type_name(expr.get("type").as_string()) + " " + format_expr(expr.get("arg"), indent) + ")";
+    if (op == "defer_scope") return "(do (defer " + format_expr(expr.get("defer"), indent) + ") " + format_expr(expr.get("body"), indent) + ")";
+    if (op == "try_unwrap") return "(? " + format_expr(expr.get("arg"), indent) + ")";
+    if (op == "opt_some") return "(some " + format_expr(expr.get("arg"), indent) + ")";
+    if (op == "opt_none") return "(none " + short_type_name(expr.get("elem_type").as_string()) + ")";
+    if (op == "res_ok") return "(ok " + format_expr(expr.get("arg"), indent) + ")";
+    if (op == "res_err") return "(err " + format_expr(expr.get("arg"), indent) + ")";
+    if (op == "field_get") return "(. " + format_expr(expr.get("obj"), indent) + " " + expr.get("field").as_string() + ")";
+    if (op == "field_set") return "(with " + format_expr(expr.get("obj"), indent) + " " + expr.get("field").as_string() + " " + format_expr(expr.get("val"), indent) + ")";
+    if (op == "vec_new") return "(vec_new " + short_type_name(expr.get("elem_type").as_string()) + " " + format_expr(expr.get("size"), indent) + " " + format_expr(expr.get("init"), indent) + ")";
+    if (op == "vec_push") return "(vec_push " + format_expr(expr.get("vec"), indent) + " " + format_expr(expr.get("val"), indent) + ")";
+    if (op == "vec_pop") return "(vec_pop " + format_expr(expr.get("arg"), indent) + ")";
+    if (op == "map_new") return "(map_new " + short_type_name(expr.get("key_type").as_string()) + " " + short_type_name(expr.get("val_type").as_string()) + ")";
+    if (op == "map_get") return "(map_get " + format_expr(expr.get("map"), indent) + " " + format_expr(expr.get("key"), indent) + ")";
+    if (op == "map_put") return "(map_put " + format_expr(expr.get("map"), indent) + " " + format_expr(expr.get("key"), indent) + " " + format_expr(expr.get("val"), indent) + ")";
+    if (op == "madd") return "(madd " + format_expr(expr.get("map"), indent) + " " + format_expr(expr.get("key"), indent) + " " + format_expr(expr.get("delta"), indent) + ")";
     if (expr.has("left") && expr.has("right")) {
         return "(" + fmt_op_short(op) + " " + format_expr(expr.get("left"), indent) + " " + format_expr(expr.get("right"), indent) + ")";
     }

@@ -1,0 +1,82 @@
+(mod test_v05_phase2
+  (type Score i32)
+  (struct Point (x i64) (y i64))
+  (enum Shape (Circle f64) (Rect i64 i64) (Empty))
+
+  (fn test_fixed_and_bits ((a i32) (b i32)) i64
+    (do
+      (val s (+% a b))
+      (val dm (divmod 17 5))
+      (val c (clamp (as i64 s) 0 100))
+      (+ c (+ (tup_get dm 0) (+ (tup_get dm 1) (popcnt 15))))))
+
+  (fn test_containers () i64
+    (do
+      (val v (vec_lit i64 10 20 30))
+      (vec_push v 40)
+      (val popped (vec_pop v))
+      (put v 0 5)
+      (val sl (slice_of v 1 3))
+      (val af (arr_fixed i64 1 2 3))
+      (+ popped (+ (at v 0) (+ (at sl 0) (+ (len sl) (at af 2)))))))
+
+  (fn test_struct_and_map () i64
+    (do
+      (val p1 (make Point 3 4))
+      (val p2 (with p1 x 10))
+      (val m (map_new str i64))
+      (madd m "hits" 2)
+      (madd m "hits" 3)
+      (val st (set_new i64))
+      (set_add st 42)
+      (val h (match (map_get m "hits")
+               ((some v) v)
+               (none 0)))
+      (+ (. p2 x) (+ (. p2 y) (+ h (if (set_has st 42) 1 0))))))
+
+  (fn safe_div ((a i64) (b i64)) (Res i64 str)
+    (if (== b 0) (err "div0") (ok (/ a b))))
+
+  (fn chain_div ((a i64) (b i64)) (Res i64 str)
+    (do
+      (val x (? (safe_div a b)))
+      (ok (+ x 10))))
+
+  (fn area_code ((s Shape)) i64
+    (match s
+      ((Shape::Circle r) (to_int (floor (* r r))))
+      ((Shape::Rect w h) (when (> w 0)) (* w h))
+      ((Shape::Rect _ _) 0)
+      ((Shape::Empty) -1)))
+
+  (fn test_defer ((n i64)) i64
+    (do
+      (val b (vec_lit i64 1))
+      (val res (do
+                 (defer (vec_push b 99))
+                 (+ n (at b 0))))
+      (+ res (at b 1))))
+
+  (fn main () i64
+    (do
+      (val r1 (test_fixed_and_bits (as i32 20) (as i32 30)))
+      (val r2 (test_containers))
+      (val r3 (test_struct_and_map))
+      (val r4 (match (chain_div 20 2) ((ok v) v) ((err _) -1)))
+      (val r5 (area_code (Shape::Rect 3 4)))
+      (val r6 (test_defer 10))
+      (+ r1 (+ r2 (+ r3 (+ r4 (+ r5 r6)))))))
+
+  (test fixed_bits (test_fixed_and_bits (as i32 20) (as i32 30)) 59)
+  (test containers (test_containers) 70)
+  (test struct_map (test_struct_and_map) 20)
+  (test try_ok (chain_div 20 2) (ok 20))
+  (test enum_rect (area_code (Shape::Rect 3 4)) 12)
+  (test enum_empty (area_code (Shape::Empty)) -1)
+  (test defer_check (test_defer 10) 110)
+
+  (prop add_comm ((x i64) (y i64)) (== (+ x y) (+ y x)))
+  (prop clamp_bounds ((x i64)) (do (val c (clamp x -10 10)) (and (>= c -10) (<= c 10))))
+
+  (entry main)
+)

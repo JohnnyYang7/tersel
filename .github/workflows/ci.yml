@@ -23,9 +23,16 @@ jobs:
           ./tersel run examples/primes_1000.compact.ail
           ./tersel run examples/pi_10000_v04.ail
           ./tersel run examples/test_v04_features.ail
+          ./tersel run examples/test_v05_phase2.ail
+          ./tersel run examples/test_v06_phase3.ail
       - name: Verify AOT build and execution
         run: |
           ./tersel build examples/test_v04_features.ail test_v04_bin
           ./test_v04_bin
           ./tersel build examples/pi_10000_v04.ail pi_10000_bin
           ./pi_10000_bin
+          ./tersel build examples/test_v05_phase2.ail test_v05_bin
+          ./test_v05_bin
+          ./tersel build examples/test_v06_phase3.ail test_v06_bin
+          ./test_v06_bin
+          rm -f tmp_v06_test.txt
