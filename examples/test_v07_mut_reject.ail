@@ -1,0 +1,8 @@
+(mod test_v07_mut_reject
+  ; Negative test: must FAIL `tersel check` because a parameter container
+  ; is mutated (through an alias) without declaring !(mut).
+  (fn bad_alias_put ((v (Vec i64))) Void
+    (do
+      (val w v)
+      (put w 0 1)))
+)

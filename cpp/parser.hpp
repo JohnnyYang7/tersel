@@ -1100,10 +1100,12 @@ public:
         prog["ailang_version"] = JsonValue(std::string("0.1"));
         prog["module"] = JsonValue(root.items[1].text);
         JsonObject fns;
+        JsonObject externs;
         JsonObject structs;
         JsonObject enums;
         JsonObject type_aliases;
         JsonArray uses;
+        JsonArray links;
         JsonArray tests;
         JsonArray props;
 
@@ -1116,6 +1118,43 @@ public:
             if (head == "use") {
                 if (item.items.size() != 2) throw ValidationError("Invalid use form");
                 uses.push_back(JsonValue(item.items[1].text));
+            } else if (head == "link") {
+                if (item.items.size() != 2 ||
+                    (item.items[1].kind != SExpr::Kind::String && item.items[1].kind != SExpr::Kind::Symbol))
+                    throw ValidationError("link requires (link \"path_or_lib\")");
+                links.push_back(JsonValue(item.items[1].text));
+            } else if (head == "extern") {
+                if (item.items.size() < 4 || item.items.size() > 5 ||
+                    item.items[1].kind != SExpr::Kind::Symbol || item.items[2].kind != SExpr::Kind::List)
+                    throw ValidationError("extern requires (extern name ((arg Type)...) RetType [!(ffi ...)])");
+                const std::string& ext_name = item.items[1].text;
+                JsonObject ext_obj;
+                JsonArray params;
+                for (const auto& p : item.items[2].items) {
+                    if (p.kind != SExpr::Kind::List || p.items.size() != 2)
+                        throw ValidationError("Invalid param in extern " + ext_name);
+                    JsonObject po;
+                    po["name"] = JsonValue(p.items[0].text);
+                    po["type"] = JsonValue(sexpr_to_type_str(p.items[1]));
+                    params.push_back(JsonValue(std::move(po)));
+                }
+                ext_obj["params"] = JsonValue(std::move(params));
+                ext_obj["returns"] = JsonValue(sexpr_to_type_str(item.items[3]));
+                JsonArray effects;
+                bool has_ffi = false;
+                if (item.items.size() == 5) {
+                    const auto& eff_list = item.items[4];
+                    if (eff_list.kind != SExpr::Kind::List || eff_list.items.empty() || eff_list.items[0].text != "eff")
+                        throw ValidationError("Invalid effects in extern " + ext_name);
+                    for (size_t e = 1; e < eff_list.items.size(); ++e) {
+                        const std::string& es = eff_list.items[e].text;
+                        if (es == "ffi") has_ffi = true;
+                        effects.push_back(JsonValue(es));
+                    }
+                }
+                if (!has_ffi) effects.insert(effects.begin(), JsonValue(std::string("ffi")));
+                ext_obj["effects"] = JsonValue(std::move(effects));
+                externs[ext_name] = JsonValue(std::move(ext_obj));
             } else if (head == "type") {
                 if (item.items.size() != 3 || item.items[1].kind != SExpr::Kind::Symbol)
                     throw ValidationError("type requires (type Alias Target)");
@@ -1258,9 +1297,11 @@ public:
             }
         }
         prog["uses"] = JsonValue(std::move(uses));
+        prog["links"] = JsonValue(std::move(links));
         prog["types"] = JsonValue(std::move(type_aliases));
         prog["structs"] = JsonValue(std::move(structs));
         prog["enums"] = JsonValue(std::move(enums));
+        prog["externs"] = JsonValue(std::move(externs));
         prog["functions"] = JsonValue(std::move(fns));
         prog["tests"] = JsonValue(std::move(tests));
         prog["props"] = JsonValue(std::move(props));
@@ -1327,6 +1368,29 @@ inline void resolve_uses_rec(JsonObject& root_obj, const std::filesystem::path& 
             JsonObject m = root_obj["functions"].is_object() ? root_obj["functions"].as_object() : JsonObject{};
             merge_obj(m, imp.get("functions"));
             root_obj["functions"] = JsonValue(std::move(m));
+        }
+        if (imp.has("externs")) {
+            JsonObject m = root_obj["externs"].is_object() ? root_obj["externs"].as_object() : JsonObject{};
+            merge_obj(m, imp.get("externs"));
+            root_obj["externs"] = JsonValue(std::move(m));
+        }
+        if (imp.has("links") && imp.get("links").is_array()) {
+            JsonArray arr = root_obj["links"].is_array() ? root_obj["links"].as_array() : JsonArray{};
+            std::set<std::string> seen;
+            for (const auto& x : arr) if (x.is_string()) seen.insert(x.as_string());
+            for (const auto& lk : imp.get("links").as_array()) {
+                if (!lk.is_string()) continue;
+                std::string s = lk.as_string();
+                if (!s.empty() && s[0] != '-') {
+                    std::filesystem::path lp = p.parent_path() / s;
+                    if (std::filesystem::exists(lp)) s = lp.string();
+                }
+                if (!seen.count(s)) {
+                    seen.insert(s);
+                    arr.push_back(JsonValue(s));
+                }
+            }
+            root_obj["links"] = JsonValue(std::move(arr));
         }
     }
 }
@@ -1693,6 +1757,34 @@ inline std::string format_expr(const JsonValue& expr, int indent) {
 inline std::string format_canonical_module(const JsonValue& prog) {
     std::ostringstream out;
     out << "(mod " << prog.get("module").as_string() << "\n";
+    if (prog.has("links") && prog.get("links").is_array()) {
+        for (const auto& lk : prog.get("links").as_array()) {
+            out << "  (link " << fmt_escape_str(lk.as_string()) << ")\n";
+        }
+    }
+    if (prog.has("externs") && prog.get("externs").is_object()) {
+        for (const auto& [name, def] : prog.get("externs").as_object()) {
+            out << "  (extern " << name << " (";
+            if (def.has("params")) {
+                const auto& ps = def.get("params").as_array();
+                for (size_t i = 0; i < ps.size(); ++i) {
+                    if (i > 0) out << " ";
+                    out << "(" << ps[i].get("name").as_string() << " " << short_type_name(ps[i].get("type").as_string()) << ")";
+                }
+            }
+            out << ") " << short_type_name(def.get("returns").as_string());
+            if (def.has("effects") && !def.get("effects").as_array().empty()) {
+                out << " !(";
+                const auto& es = def.get("effects").as_array();
+                for (size_t i = 0; i < es.size(); ++i) {
+                    if (i > 0) out << " ";
+                    out << es[i].as_string();
+                }
+                out << ")";
+            }
+            out << ")\n";
+        }
+    }
     for (const auto& [name, def] : prog.get("functions").as_object()) {
         out << "  (fn " << name << " (";
         if (def.has("params")) {

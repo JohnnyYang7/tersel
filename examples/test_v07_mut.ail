@@ -1,0 +1,66 @@
+(mod test_v07_mut
+  ; v0.7 !(mut) rule: only mutation of containers reached through a parameter
+  ; (or an alias of one) needs !(mut). Containers created locally stay pure.
+
+  (fn local_build ((n i64)) i64
+    (do
+      (val v (vec_lit i64 5 3 9))
+      (for i 0 n (vec_push v i))
+      (put v 0 100)
+      (sort v)
+      (val m (map_new str i64))
+      (madd m "k" 2)
+      (madd m "k" 3)
+      (val st (set_new i64))
+      (set_add st 7)
+      (var sb (sbuf))
+      (sb_push sb "ab")
+      (sb_fmt sb "%d" n)
+      (val h (match (map_get m "k") ((some x) x) (none 0)))
+      (+ (at v 0) (+ (len v) (+ h (+ (if (set_has st 7) 1 0) (len (sb_str sb))))))))
+
+  (fn read_only ((v (Vec i64))) i64
+    (+ (at v 0) (len v)))
+
+  (fn push_param ((v (Vec i64)) (x i64)) Void !(mut)
+    (vec_push v x))
+
+  (fn alias_put ((v (Vec i64))) Void !(mut)
+    (do
+      (val w v)
+      (put w 0 99)))
+
+  (fn sb_append ((sb StrBuf) (s str)) Void !(mut)
+    (sb_push sb s))
+
+  (fn map_bump ((m (Map str i64)) (k str)) Void !(mut)
+    (madd m k 1))
+
+  (fn set_put ((s (Set i64)) (x i64)) Void !(mut)
+    (set_add s x))
+
+  (fn test_param_mut () i64 !(mut)
+    (do
+      (val v (vec_lit i64 1 2 3))
+      (push_param v 4)
+      (alias_put v)
+      (var sb (sbuf))
+      (sb_append sb "xyz")
+      (val m (map_new str i64))
+      (map_bump m "a")
+      (map_bump m "a")
+      (val st (set_new i64))
+      (set_put st 1)
+      (set_put st 1)
+      (val h (match (map_get m "a") ((some x) x) (none 0)))
+      (+ (read_only v) (+ (len (sb_str sb)) (+ h (if (set_has st 1) 1 0))))))
+
+  (fn main () i64 !(mut)
+    (+ (local_build 3) (test_param_mut)))
+
+  (test local_pure (local_build 3) 15)
+  (test param_mut (test_param_mut) 109)
+  (test read_only_param (read_only (vec_lit i64 7 8)) 9)
+
+  (entry main)
+)

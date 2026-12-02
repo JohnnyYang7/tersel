@@ -1,5 +1,5 @@
 #pragma once
-// Tersel v0.5/v0.6: AST types, errors, and canonical type helpers
+// Tersel v0.5–v0.7: AST types, errors, and canonical type helpers
 
 #include <cctype>
 #include <cstdint>
@@ -151,6 +151,15 @@ inline bool is_float_type(const std::string& t) {
 }
 inline bool is_numeric_type(const std::string& t) {
     return is_int_type(t) || is_float_type(t);
+}
+inline bool is_ref_container_type(const std::string& t) {
+    return t == "IntArr" || t == "StrBuf" || t == "Bytes" ||
+           (t.size() > 5 && t[0] == '(' &&
+            (t.compare(1, 4, "Vec ") == 0 || t.compare(1, 4, "Arr ") == 0 ||
+             t.compare(1, 4, "Map ") == 0 || t.compare(1, 4, "Set ") == 0));
+}
+inline bool is_ffi_safe_type(const std::string& t, bool allow_void = false) {
+    return is_numeric_type(t) || t == "Bool" || t == "Str" || (allow_void && t == "Void");
 }
 inline bool is_compound_of(const std::string& t, const std::string& head) {
     return t.size() > head.size() + 2 && t[0] == '(' && t.compare(1, head.size(), head) == 0 && t[1 + head.size()] == ' ';

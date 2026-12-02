@@ -1,4 +1,4 @@
-// Tersel (formerly AILang) v0.4: CLI Entrypoint (check, test, run, build, fmt)
+// Tersel (formerly AILang) v0.4-v0.7: CLI Entrypoint (check, test, run, build, fmt)
 // Compatible with both g++ (MinGW-w64 / Linux) and MSVC (Visual Studio).
 
 #include "ast.hpp"
@@ -12,11 +12,72 @@
 #include <fstream>
 #include <iostream>
 #include <sstream>
+#include <vector>
+
+namespace {
+
+// v0.7: link arguments are spliced into a shell command, so only allow a conservative character set.
+bool is_safe_link_token(const std::string& s) {
+    if (s.empty()) return false;
+    for (unsigned char c : s) {
+        if (std::isalnum(c) || c == '_' || c == '-' || c == '.' || c == '+' || c == '/' || c == '\\' ||
+            c == ':' || c == '=' || c == ',')
+            continue;
+        return false;
+    }
+    return true;
+}
+
+std::string lower_ext(const std::filesystem::path& p) {
+    std::string e = p.extension().string();
+    for (char& c : e) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return e;
+}
+
+// Translate one (link "...") / --link entry into g++ arguments.
+//  - "-l..." / "-L..." etc.          -> passed through as-is (placed after inputs, for static linking order)
+//  - existing file (relative to the source file's directory, then cwd):
+//      .c                            -> collected in c_srcs; compiled separately as C (g++ -x c -c)
+//      .cpp/.cc/.cxx/.o/.obj/.a/.lib -> passed as an input file
+//  - otherwise a bare library name   -> -l<name>
+void add_link_arg(const std::string& lk, const std::filesystem::path& base_dir,
+                  std::vector<std::filesystem::path>& c_srcs,
+                  std::vector<std::string>& src_args, std::vector<std::string>& lib_args) {
+    if (!is_safe_link_token(lk)) throw std::runtime_error("Unsafe characters in link entry: " + lk);
+    if (lk[0] == '-') {
+        lib_args.push_back(lk);
+        return;
+    }
+    const std::filesystem::path cand(lk);
+    std::filesystem::path found;
+    if (cand.is_absolute()) {
+        if (std::filesystem::is_regular_file(cand)) found = cand;
+    } else if (std::filesystem::is_regular_file(base_dir / cand)) {
+        found = base_dir / cand;
+    } else if (std::filesystem::is_regular_file(cand)) {
+        found = cand;
+    }
+    const std::string ext = lower_ext(cand);
+    const bool looks_like_file = ext == ".c" || ext == ".cpp" || ext == ".cc" || ext == ".cxx" ||
+                                 ext == ".o" || ext == ".obj" || ext == ".a" || ext == ".lib";
+    if (!found.empty()) {
+        if (ext == ".c") c_srcs.push_back(found);
+        else src_args.push_back("\"" + found.string() + "\"");
+        return;
+    }
+    if (looks_like_file)
+        throw std::runtime_error("link file not found: " + lk + " (searched " + base_dir.string() + " and cwd)");
+    if (lk.find('/') != std::string::npos || lk.find('\\') != std::string::npos)
+        throw std::runtime_error("link path not found: " + lk);
+    lib_args.push_back("-l" + lk);
+}
+
+} // namespace
 
 int main(int argc, char** argv) {
     if (argc < 3) {
         std::cerr << "Usage:\n  tersel <check|test|run|fmt> <file>\n"
-                  << "  tersel build <file> <output_exe>\n"
+                  << "  tersel build <file> <output_exe> [--link <file_or_lib>] [-l<lib>] [-L<dir>]\n"
                   << "  tersel patch <file> <fn_name> <patch_file_or_sexpr>\n";
         return 1;
     }
@@ -86,7 +147,38 @@ int main(int argc, char** argv) {
             if (std::filesystem::exists("cpp/winlibs.specs")) {
                 specs_flag = " -specs=cpp/winlibs.specs";
             }
-            std::string build_cmd = "g++ -O2 -std=c++17 -static" + specs_flag + " \"" + gen_cpp + "\" -o \"" + out_bin + "\"";
+            // v0.7: (link ...) entries from the module (+ imported modules) and CLI --link/-l/-L options
+            std::filesystem::path base_dir = std::filesystem::path(path).parent_path();
+            if (base_dir.empty()) base_dir = std::filesystem::current_path();
+            std::vector<std::filesystem::path> c_srcs;
+            std::vector<std::string> src_args, lib_args;
+            if (prog.has("links") && prog.get("links").is_array()) {
+                for (const auto& lk : prog.get("links").as_array())
+                    if (lk.is_string()) add_link_arg(lk.as_string(), base_dir, c_srcs, src_args, lib_args);
+            }
+            for (int i = 4; i < argc; ++i) {
+                std::string a = argv[i];
+                if (a == "--link") {
+                    if (i + 1 >= argc) throw std::runtime_error("--link requires an argument");
+                    add_link_arg(argv[++i], std::filesystem::current_path(), c_srcs, src_args, lib_args);
+                } else if (a.rfind("-l", 0) == 0 || a.rfind("-L", 0) == 0) {
+                    add_link_arg(a, std::filesystem::current_path(), c_srcs, src_args, lib_args);
+                } else {
+                    throw std::runtime_error("Unknown build option: " + a);
+                }
+            }
+            // C sources are compiled separately so C++-only flags (-std=c++17) never reach cc1
+            for (size_t ci = 0; ci < c_srcs.size(); ++ci) {
+                std::string obj = out_bin + ".link" + std::to_string(ci) + ".o";
+                std::string c_cmd = "g++ -x c -O2 -c \"" + c_srcs[ci].string() + "\" -o \"" + obj + "\"";
+                if (std::system(c_cmd.c_str()) != 0)
+                    throw std::runtime_error("C compile failed for link source: " + c_srcs[ci].string());
+                src_args.push_back("\"" + obj + "\"");
+            }
+            std::string build_cmd = "g++ -O2 -std=c++17 -static" + specs_flag + " \"" + gen_cpp + "\"";
+            for (const auto& a : src_args) build_cmd += " " + a;
+            build_cmd += " -o \"" + out_bin + "\"";
+            for (const auto& a : lib_args) build_cmd += " " + a;
             int rc = std::system(build_cmd.c_str());
             if (rc != 0) throw std::runtime_error("AOT g++ build failed");
             std::cout << "[BUILD] OK: " << out_bin << "\n";

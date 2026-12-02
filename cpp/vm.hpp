@@ -2298,6 +2298,15 @@ class BytecodeVM {
 
 public:
     explicit BytecodeVM(const JsonValue& prog) : prog_(prog) {
+        // v0.7: extern (C ABI) functions have no VM implementation; fail fast with a clear message
+        if (prog_.has("externs") && prog_.get("externs").is_object() && !prog_.get("externs").as_object().empty()) {
+            std::string names;
+            for (const auto& kv : prog_.get("externs").as_object()) {
+                if (!names.empty()) names += ", ";
+                names += kv.first;
+            }
+            throw std::runtime_error("extern (FFI) functions are AOT-only; use `tersel build` (externs: " + names + ")");
+        }
         stack_.resize(8192);
         compile_all();
     }

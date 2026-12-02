@@ -25,6 +25,23 @@ jobs:
           ./tersel run examples/test_v04_features.ail
           ./tersel run examples/test_v05_phase2.ail
           ./tersel run examples/test_v06_phase3.ail
+          ./tersel run examples/test_v07_mut.ail
+      - name: Verify v0.7 effect checks (mut / ffi)
+        run: |
+          set -e
+          # Parameter container mutation without !(mut) must be rejected
+          if ./tersel check examples/test_v07_mut_reject.ail; then
+            echo "expected check failure for test_v07_mut_reject.ail"; exit 1
+          fi
+          ./tersel check examples/test_v07_ffi.ail
+          # extern (FFI) is AOT-only: VM run/test must fail with a clear message
+          if ./tersel run examples/test_v07_ffi.ail 2> ffi_vm_err.txt; then
+            echo "expected VM run to fail for extern module"; exit 1
+          fi
+          grep -q "AOT-only" ffi_vm_err.txt
+          if ./tersel test examples/test_v07_ffi.ail 2> /dev/null; then
+            echo "expected VM test to fail for extern module"; exit 1
+          fi
       - name: Verify AOT build and execution
         run: |
           ./tersel build examples/test_v04_features.ail test_v04_bin
@@ -36,3 +53,7 @@ jobs:
           ./tersel build examples/test_v06_phase3.ail test_v06_bin
           ./test_v06_bin
           rm -f tmp_v06_test.txt
+          ./tersel build examples/test_v07_mut.ail test_v07_mut_bin
+          ./test_v07_mut_bin
+          ./tersel build examples/test_v07_ffi.ail test_v07_ffi_bin
+          ./test_v07_ffi_bin

@@ -1,0 +1,43 @@
+(mod test_v07_ffi
+  (link "ffi_helper.c")
+
+  (extern c_add ((a i64) (b i64)) i64 !(ffi))
+  (extern c_scale ((x f64) (k f64)) f64 !(ffi))
+  (extern c_clamp_i32 ((v i32) (lo i32) (hi i32)) i32 !(ffi))
+  (extern c_is_even ((v i64)) bool !(ffi))
+  (extern c_strlen ((s str)) i64)
+  (extern c_greet ((name str)) str !(ffi))
+  (extern c_null_str () str !(ffi))
+  (extern c_bump ((d i64)) Void !(ffi))
+  (extern c_counter () i64 !(ffi))
+
+  (fn test_num () i64 !(ffi)
+    (do
+      (val s (c_add 40 2))
+      (val f (to_int (floor (c_scale 2.5 4.0))))
+      (val c (as i64 (c_clamp_i32 (as i32 500) (as i32 0) (as i32 100))))
+      (val e (if (c_is_even s) 1 0))
+      (+ s (+ f (+ c e)))))
+
+  (fn test_str () i64 !(ffi)
+    (do
+      (val g (c_greet "tersel"))
+      (val n (c_strlen (cat g "!")))
+      (val z (c_null_str))
+      (if (and (== g "hello, tersel") (== z "")) n -1)))
+
+  (fn test_void () i64 !(ffi)
+    (do
+      (c_bump 5)
+      (c_bump 7)
+      (c_counter)))
+
+  (fn main () i64 !(ffi)
+    (+ (test_num) (+ (test_str) (test_void))))
+
+  (test num (test_num) 153)
+  (test str (test_str) 14)
+  (test direct_extern (c_add 1 2) 3)
+
+  (entry main)
+)

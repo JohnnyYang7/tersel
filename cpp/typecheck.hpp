@@ -1,5 +1,5 @@
 #pragma once
-// Tersel v0.5/v0.6: Static Type, Effect, and Match Exhaustiveness Checker
+// Tersel v0.5–v0.7: Static Type, Effect (io/fs/mut/ffi), FFI, and Match Exhaustiveness Checker
 
 #include "ast.hpp"
 #include <set>
@@ -10,6 +10,7 @@ struct FnSig {
     std::vector<std::pair<std::string, std::string>> params;
     std::string returns;
     std::set<std::string> effects;
+    bool is_extern = false;
 };
 
 struct StructDef {
@@ -32,12 +33,79 @@ class TypeChecker {
     std::map<std::string, StructDef> structs_;
     std::map<std::string, EnumDef> enums_;
     std::string cur_ret_type_;
+    std::set<std::string> local_owned_;
 
     const std::set<std::string> prim_types_ = {
         "i8", "i16", "i32", "Int", "u8", "u16", "u32", "u64",
         "f32", "Float", "Str", "Bool", "Void", "StrBuf", "Bytes", "StrView", "IntArr"
     };
-    const std::set<std::string> valid_effects_ = {"io", "fs", "mut"};
+    const std::set<std::string> valid_effects_ = {"io", "fs", "mut", "ffi"};
+
+    bool type_may_contain_ref(const std::string& t) const {
+        if (is_ref_container_type(t)) return true;
+        if (structs_.count(t) || enums_.count(t)) return true;
+        return is_compound_of(t, "Tuple") || is_compound_of(t, "Opt") ||
+               is_compound_of(t, "Res") || is_compound_of(t, "Slice");
+    }
+
+    static bool is_reserved_extern_name(const std::string& name) {
+        if (name == "main" || name == "abs" || name == "div") return true;
+        static const char* prefixes[] = {"fn_", "ail_", "v_", "st_", "en_", "__"};
+        for (const char* p : prefixes) {
+            if (name.rfind(p, 0) == 0) return true;
+        }
+        return false;
+    }
+
+    // Whitelist check: true only when expr provably yields a freshly allocated local container
+    // (or a variable bound exclusively to one). Everything else (params, struct fields,
+    // nested container elements, function call returns, reassigned aliases) is treated as non-local.
+    bool is_fresh_local_container(const JsonValue& expr, const std::set<std::string>& locals) const {
+        if (!expr.is_object() || !expr.has("op")) return false;
+        const std::string& op = expr.get("op").as_string();
+        if (op == "arr_new" || op == "vec_new" || op == "vec_lit" || op == "arr_fixed" ||
+            op == "sbuf" || op == "map_new" || op == "set_new" || op == "bytes_new" ||
+            op == "pack" || op == "scan_lines" || op == "fields" || op == "split") {
+            return true;
+        }
+        if (op == "var") return locals.count(expr.get("name").as_string()) > 0;
+        if (op == "if") {
+            return is_fresh_local_container(expr.get("then"), locals) &&
+                   is_fresh_local_container(expr.get("else"), locals);
+        }
+        if (op == "let") {
+            auto nl = locals;
+            const std::string& nm = expr.get("name").as_string();
+            if (is_fresh_local_container(expr.get("value"), locals)) nl.insert(nm);
+            else nl.erase(nm);
+            return is_fresh_local_container(expr.get("in"), nl);
+        }
+        if (op == "seq") {
+            const auto& steps = expr.get("steps").as_array();
+            return !steps.empty() && is_fresh_local_container(steps.back(), locals);
+        }
+        if (op == "defer_scope") return is_fresh_local_container(expr.get("body"), locals);
+        return false;
+    }
+
+    void collect_set_vars(const JsonValue& expr, std::set<std::string>& out) const {
+        if (expr.is_array()) {
+            for (const auto& x : expr.as_array()) collect_set_vars(x, out);
+            return;
+        }
+        if (!expr.is_object()) return;
+        if (expr.has("op") && expr.get("op").as_string() == "set" && expr.has("name")) {
+            out.insert(expr.get("name").as_string());
+        }
+        for (const auto& [_, v] : expr.as_object()) collect_set_vars(v, out);
+    }
+
+    void require_mut_if_nonlocal(const JsonValue& target, const std::set<std::string>& allowed_eff,
+                                 const std::string& op, const std::string& ctx) const {
+        if (!is_fresh_local_container(target, local_owned_) && !allowed_eff.count("mut")) {
+            throw ValidationError(ctx + ": '" + op + "' on non-local container requires 'mut' effect");
+        }
+    }
 
     std::string resolve_type(const std::string& raw, int depth = 0) const {
         if (depth > 16) throw ValidationError("Cyclic type alias: " + raw);
@@ -145,7 +213,12 @@ class TypeChecker {
             if (vt == "Void") throw ValidationError(ctx + ": cannot bind Void to '" + name + "'");
             auto nenv = env;
             nenv[name] = vt;
-            return check_expr(expr.get("in"), nenv, allowed_eff, in_loop, ctx + ".in");
+            auto saved_locals = local_owned_;
+            if (is_fresh_local_container(expr.get("value"), saved_locals)) local_owned_.insert(name);
+            else local_owned_.erase(name);
+            std::string res = check_expr(expr.get("in"), nenv, allowed_eff, in_loop, ctx + ".in");
+            local_owned_ = std::move(saved_locals);
+            return res;
         }
         if (op == "defer_scope") {
             check_expr(expr.get("defer"), env, allowed_eff, in_loop, ctx + ".defer");
@@ -277,6 +350,7 @@ class TypeChecker {
             if (check_expr(expr.get("sb"), env, allowed_eff, in_loop, ctx + ".sb") != "StrBuf" ||
                 check_expr(expr.get("str"), env, allowed_eff, in_loop, ctx + ".str") != "Str")
                 throw ValidationError(ctx + ": sb_push requires (StrBuf, Str)");
+            require_mut_if_nonlocal(expr.get("sb"), allowed_eff, op, ctx);
             return "Void";
         }
         if (op == "sb_str") {
@@ -287,6 +361,7 @@ class TypeChecker {
         if (op == "sb_fmt") {
             if (check_expr(expr.get("sb"), env, allowed_eff, in_loop, ctx + ".sb") != "StrBuf")
                 throw ValidationError(ctx + ": sb_fmt requires StrBuf");
+            require_mut_if_nonlocal(expr.get("sb"), allowed_eff, op, ctx);
             check_fmt_args(expr.get("pattern").as_string(), expr.get("args").as_array(), env, allowed_eff, in_loop, ctx);
             return "Void";
         }
@@ -343,6 +418,9 @@ class TypeChecker {
             if (it == env.end()) throw ValidationError(ctx + ": undefined var in set '" + name + "'");
             std::string vt = check_expr(expr.get("value"), env, allowed_eff, in_loop, ctx + ".value");
             if (vt != it->second) throw ValidationError(ctx + ": set type mismatch for '" + name + "'");
+            if (!is_fresh_local_container(expr.get("value"), local_owned_)) {
+                local_owned_.erase(name);
+            }
             return "Bool";
         }
         if (op == "cset") {
@@ -362,6 +440,9 @@ class TypeChecker {
         if (op == "while") {
             if (check_expr(expr.get("cond"), env, allowed_eff, in_loop, ctx + ".cond") != "Bool")
                 throw ValidationError(ctx + ": while cond must be Bool");
+            std::set<std::string> reassigned;
+            collect_set_vars(expr.get("body"), reassigned);
+            for (const auto& rv : reassigned) local_owned_.erase(rv);
             check_expr(expr.get("body"), env, allowed_eff, true, ctx + ".body");
             return "Bool";
         }
@@ -372,8 +453,15 @@ class TypeChecker {
             if (op == "forr" && !is_int_type(check_expr(expr.get("step"), env, allowed_eff, in_loop, ctx + ".step")))
                 throw ValidationError(ctx + ": forr step must be Int");
             auto nenv = env;
-            nenv[expr.get("var").as_string()] = "Int";
+            const std::string& lvar = expr.get("var").as_string();
+            nenv[lvar] = "Int";
+            std::set<std::string> reassigned;
+            collect_set_vars(expr.get("body"), reassigned);
+            for (const auto& rv : reassigned) local_owned_.erase(rv);
+            auto saved_locals = local_owned_;
+            local_owned_.erase(lvar);
             check_expr(expr.get("body"), nenv, allowed_eff, true, ctx + ".body");
+            local_owned_ = std::move(saved_locals);
             return "Void";
         }
         if (op == "break" || op == "continue") {
@@ -412,11 +500,13 @@ class TypeChecker {
             std::string et = compound_args(vt)[0];
             if (check_expr(expr.get("val"), env, allowed_eff, in_loop, ctx + ".val") != et)
                 throw ValidationError(ctx + ": vec_push val type mismatch");
+            require_mut_if_nonlocal(expr.get("vec"), allowed_eff, op, ctx);
             return "Void";
         }
         if (op == "vec_pop") {
             std::string vt = check_expr(expr.get("arg"), env, allowed_eff, in_loop, ctx + ".arg");
             if (!is_compound_of(vt, "Vec")) throw ValidationError(ctx + ": vec_pop requires Vec");
+            require_mut_if_nonlocal(expr.get("arg"), allowed_eff, op, ctx);
             return compound_args(vt)[0];
         }
         if (op == "arr_get") {
@@ -432,6 +522,7 @@ class TypeChecker {
             if (!is_int_type(check_expr(expr.get("idx"), env, allowed_eff, in_loop, ctx + ".idx")))
                 throw ValidationError(ctx + ": put idx must be integer");
             std::string vt = check_expr(expr.get("val"), env, allowed_eff, in_loop, ctx + ".val");
+            require_mut_if_nonlocal(expr.get("arr"), allowed_eff, "put", ctx);
             if (at == "IntArr" && vt == "Int") return "Bool";
             if ((is_compound_of(at, "Vec") || is_compound_of(at, "Arr")) && vt == compound_args(at)[0]) return "Bool";
             throw ValidationError(ctx + ": put type mismatch for " + at);
@@ -580,12 +671,16 @@ class TypeChecker {
                 const auto& pat = arm.get("pat");
                 const std::string& pkind = pat.get("kind").as_string();
                 auto nenv = env;
+                auto saved_locals = local_owned_;
                 bool has_guard = arm.has("guard");
 
                 if (pkind == "_") {
                     if (!has_guard) has_wildcard = true;
                 } else if (pkind == "var") {
-                    nenv[pat.get("name").as_string()] = tt;
+                    const std::string& bname = pat.get("name").as_string();
+                    nenv[bname] = tt;
+                    if (is_fresh_local_container(expr.get("target"), saved_locals)) local_owned_.insert(bname);
+                    else local_owned_.erase(bname);
                     if (!has_guard) has_wildcard = true;
                 } else if (pkind == "none") {
                     if (!is_compound_of(tt, "Opt")) throw ValidationError(ctx + ": 'none' pattern on non-Opt");
@@ -604,12 +699,14 @@ class TypeChecker {
                         if (!is_compound_of(tt, "Opt") || binds.size() != 1)
                             throw ValidationError(ctx + ": invalid 'some' pattern");
                         nenv[binds[0].as_string()] = compound_args(tt)[0];
+                        local_owned_.erase(binds[0].as_string());
                         if (!has_guard) covered_some = true;
                     } else if (cname == "ok" || cname == "err") {
                         if (!is_compound_of(tt, "Res") || binds.size() != 1)
                             throw ValidationError(ctx + ": invalid '" + cname + "' pattern");
                         auto ra = compound_args(tt);
                         nenv[binds[0].as_string()] = (cname == "ok") ? ra[0] : ra[1];
+                        local_owned_.erase(binds[0].as_string());
                         if (!has_guard) {
                             if (cname == "ok") covered_ok = true;
                             else covered_err = true;
@@ -626,7 +723,10 @@ class TypeChecker {
                                 found = true;
                                 if (binds.size() != v.types.size())
                                     throw ValidationError(ctx + ": pattern binding count mismatch for " + vname);
-                                for (size_t b = 0; b < binds.size(); ++b) nenv[binds[b].as_string()] = v.types[b];
+                                for (size_t b = 0; b < binds.size(); ++b) {
+                                    nenv[binds[b].as_string()] = v.types[b];
+                                    local_owned_.erase(binds[b].as_string());
+                                }
                                 if (!has_guard) covered_variants.insert(vname);
                                 break;
                             }
@@ -639,6 +739,7 @@ class TypeChecker {
                         throw ValidationError(ctx + ": match guard must be Bool");
                 }
                 std::string bt = check_expr(arm.get("body"), nenv, allowed_eff, in_loop, ctx + ".body");
+                local_owned_ = std::move(saved_locals);
                 if (ret_t.empty()) ret_t = bt;
                 else if (ret_t != bt) throw ValidationError(ctx + ": match branch type mismatch");
             }
@@ -676,6 +777,7 @@ class TypeChecker {
             auto ma = compound_args(mt);
             if (check_expr(expr.get("key"), env, allowed_eff, in_loop, ctx + ".key") != ma[0])
                 throw ValidationError(ctx + ": map key type mismatch");
+            if (op == "map_del") require_mut_if_nonlocal(expr.get("map"), allowed_eff, op, ctx);
             if (op == "map_get") return "(Opt " + ma[1] + ")";
             return "Bool";
         }
@@ -686,6 +788,7 @@ class TypeChecker {
             if (check_expr(expr.get("key"), env, allowed_eff, in_loop, ctx + ".key") != ma[0] ||
                 check_expr(expr.get("val"), env, allowed_eff, in_loop, ctx + ".val") != ma[1])
                 throw ValidationError(ctx + ": map_put type mismatch");
+            require_mut_if_nonlocal(expr.get("map"), allowed_eff, op, ctx);
             return "Void";
         }
         if (op == "madd") {
@@ -696,6 +799,7 @@ class TypeChecker {
                 check_expr(expr.get("delta"), env, allowed_eff, in_loop, ctx + ".delta") != ma[1] ||
                 !is_numeric_type(ma[1]))
                 throw ValidationError(ctx + ": madd key/delta mismatch or non-numeric value");
+            require_mut_if_nonlocal(expr.get("map"), allowed_eff, op, ctx);
             return "Void";
         }
         if (op == "set_new") {
@@ -708,6 +812,7 @@ class TypeChecker {
             if (!is_compound_of(st, "Set")) throw ValidationError(ctx + ": requires Set");
             if (check_expr(expr.get("val"), env, allowed_eff, in_loop, ctx + ".val") != compound_args(st)[0])
                 throw ValidationError(ctx + ": set element type mismatch");
+            if (op == "set_add" || op == "set_del") require_mut_if_nonlocal(expr.get("set"), allowed_eff, op, ctx);
             return (op == "set_add") ? "Void" : "Bool";
         }
 
@@ -769,6 +874,7 @@ class TypeChecker {
                 !is_int_type(check_expr(expr.get("b"), env, allowed_eff, in_loop, ctx + ".b")) ||
                 !is_int_type(check_expr(expr.get("c"), env, allowed_eff, in_loop, ctx + ".c")))
                 throw ValidationError(ctx + ": bytes_set requires (Bytes, Int, Int)");
+            require_mut_if_nonlocal(expr.get("a"), allowed_eff, op, ctx);
             return "Void";
         }
         if (op == "pack") {
@@ -811,20 +917,36 @@ class TypeChecker {
             std::string at = check_expr(expr.get("arg"), env, allowed_eff, in_loop, ctx + ".arg");
             if (!is_compound_of(at, "Vec") && at != "IntArr")
                 throw ValidationError(ctx + ": sort requires Vec or IntArr");
+            require_mut_if_nonlocal(expr.get("arg"), allowed_eff, op, ctx);
             return "Void";
         }
         if (op == "call") {
             const std::string& fn = expr.get("fn").as_string();
             auto it = sigs_.find(fn);
             if (it == sigs_.end()) throw ValidationError(ctx + ": unknown fn '" + fn + "'");
-            for (const auto& e : it->second.effects) {
-                if (!allowed_eff.count(e)) throw ValidationError(ctx + ": missing effect '" + e + "' calling '" + fn + "'");
-            }
             const auto& args = expr.get("args").as_array();
             if (args.size() != it->second.params.size()) throw ValidationError(ctx + ": arg count mismatch");
             for (size_t i = 0; i < args.size(); ++i) {
                 if (check_expr(args[i], env, allowed_eff, in_loop, ctx + ".args") != it->second.params[i].second)
                     throw ValidationError(ctx + ": arg type mismatch");
+            }
+            for (const auto& e : it->second.effects) {
+                if (allowed_eff.count(e)) continue;
+                if (e == "mut" && !it->second.is_extern) {
+                    bool has_ref_param = false;
+                    bool all_refs_local = true;
+                    for (size_t i = 0; i < args.size(); ++i) {
+                        if (type_may_contain_ref(it->second.params[i].second)) {
+                            has_ref_param = true;
+                            if (!is_fresh_local_container(args[i], local_owned_)) {
+                                all_refs_local = false;
+                                break;
+                            }
+                        }
+                    }
+                    if (has_ref_param && all_refs_local) continue;
+                }
+                throw ValidationError(ctx + ": missing effect '" + e + "' calling '" + fn + "'");
             }
             return it->second.returns;
         }
@@ -906,27 +1028,64 @@ public:
             }
             sigs_[name] = std::move(sig);
         }
+        if (prog_.has("externs") && prog_.get("externs").is_object()) {
+            for (const auto& [name, def] : prog_.get("externs").as_object()) {
+                if (is_reserved_extern_name(name))
+                    throw ValidationError("Reserved or conflicting extern name: " + name);
+                if (sigs_.count(name))
+                    throw ValidationError("Duplicate extern/function name: " + name);
+                FnSig sig;
+                sig.is_extern = true;
+                if (def.has("params")) {
+                    for (const auto& p : def.get("params").as_array()) {
+                        std::string pt = resolve_type(p.get("type").as_string());
+                        if (!is_valid_type(pt) || !is_ffi_safe_type(pt, false))
+                            throw ValidationError("Unsupported FFI param type in extern '" + name + "': " + pt);
+                        sig.params.emplace_back(p.get("name").as_string(), pt);
+                    }
+                }
+                sig.returns = resolve_type(def.get("returns").as_string());
+                if (!is_valid_type(sig.returns) || !is_ffi_safe_type(sig.returns, true))
+                    throw ValidationError("Unsupported FFI return type in extern '" + name + "': " + sig.returns);
+                if (def.has("effects")) {
+                    for (const auto& e : def.get("effects").as_array()) {
+                        const auto& es = e.as_string();
+                        if (!valid_effects_.count(es)) throw ValidationError("Invalid effect in extern '" + name + "': " + es);
+                        sig.effects.insert(es);
+                    }
+                }
+                if (!sig.effects.count("ffi"))
+                    throw ValidationError("extern '" + name + "' must declare 'ffi' effect");
+                sigs_[name] = std::move(sig);
+            }
+        }
         for (const auto& [name, def] : fns) {
             const auto& sig = sigs_[name];
             cur_ret_type_ = sig.returns;
             std::map<std::string, std::string> env;
-            for (const auto& p : sig.params) env[p.first] = p.second;
+            local_owned_.clear();
+            for (const auto& p : sig.params) {
+                env[p.first] = p.second;
+            }
             if (def.has("pre")) {
                 for (const auto& pr : def.get("pre").as_array())
                     if (check_expr(pr, env, {}, false, name + ".pre") != "Bool")
                         throw ValidationError(name + ".pre must be Bool");
             }
+            local_owned_.clear();
             std::string body_t = check_expr(def.get("body"), env, sig.effects, false, name + ".body");
             if (sig.returns != "Void" && body_t != sig.returns)
                 throw ValidationError(name + ".body return type mismatch: expected " + sig.returns + ", got " + body_t);
             auto penv = env;
             penv["result"] = sig.returns;
+            local_owned_.clear();
             if (def.has("post")) {
                 for (const auto& po : def.get("post").as_array())
                     if (check_expr(po, penv, {}, false, name + ".post") != "Bool")
                         throw ValidationError(name + ".post must be Bool");
             }
         }
+        local_owned_.clear();
         if (prog_.has("tests")) {
             for (const auto& tc : prog_.get("tests").as_array()) {
                 const auto& sig = sigs_.at(tc.get("call").as_string());
