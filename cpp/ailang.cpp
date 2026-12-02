@@ -1,4 +1,4 @@
-// Tersel (formerly AILang) v0.4-v0.7: CLI Entrypoint (check, test, run, build, fmt)
+// Tersel (formerly AILang) v0.4-v0.7.1: CLI Entrypoint (check, test, run, build, fmt, patch, --version, --help)
 // Compatible with both g++ (MinGW-w64 / Linux) and MSVC (Visual Studio).
 
 #include "ast.hpp"
@@ -72,13 +72,78 @@ void add_link_arg(const std::string& lk, const std::filesystem::path& base_dir,
     lib_args.push_back("-l" + lk);
 }
 
+void print_usage(std::ostream& os) {
+    os << ailang::tersel_version_string() << "\n"
+       << "Usage:\n"
+       << "  tersel <check|test|run|fmt> <file>\n"
+       << "  tersel build <file> <output_exe> [--link <file_or_lib>] [-l<lib>] [-L<dir>]\n"
+       << "  tersel patch <file> <fn_name> <patch_file_or_sexpr>\n"
+       << "  tersel --version | --help\n"
+       << "\n"
+       << "Notes:\n"
+       << "  check/test/run/fmt/patch use the built-in VM and need no C++ compiler.\n"
+       << "  build (AOT) needs a C++17 compiler: g++ by default, or set TERSEL_CXX\n"
+       << "  (e.g. TERSEL_CXX=clang++ or a full path to g++).\n";
+}
+
+// v0.7.1: run a shell command. cmd.exe strips the first and last quote of a /c line that
+// starts with a quote, so wrap the whole command once more on Windows.
+int run_shell(const std::string& cmd) {
+#ifdef _WIN32
+    return std::system(("\"" + cmd + "\"").c_str());
+#else
+    return std::system(cmd.c_str());
+#endif
+}
+
+// v0.7.1: C++ compiler used by `tersel build` (TERSEL_CXX or g++), quoted for the shell.
+std::string resolve_cxx(bool& from_env) {
+    const char* env = std::getenv("TERSEL_CXX");
+    from_env = env != nullptr && *env != '\0';
+    std::string cxx = from_env ? std::string(env) : std::string("g++");
+    for (unsigned char c : cxx) {
+        if (std::isalnum(c) || c == '_' || c == '-' || c == '.' || c == '+' || c == '/' || c == '\\' ||
+            c == ':' || c == ' ' || c == '(' || c == ')')
+            continue;
+        throw std::runtime_error("Unsafe characters in TERSEL_CXX: " + cxx);
+    }
+    return "\"" + cxx + "\"";
+}
+
+// v0.7.1: fail fast with install guidance when the AOT compiler is missing.
+void require_cxx(const std::string& cxx_q, bool from_env) {
+#ifdef _WIN32
+    const std::string probe = cxx_q + " --version > NUL 2>&1";
+#else
+    const std::string probe = cxx_q + " --version > /dev/null 2>&1";
+#endif
+    if (run_shell(probe) == 0) return;
+    std::ostringstream m;
+    m << "`tersel build` (AOT) requires a C++17 compiler, but " << cxx_q
+      << (from_env ? " (from TERSEL_CXX)" : "") << " was not found or could not run.\n"
+      << "  Windows: install MinGW-w64 g++ (e.g. WinLibs or MSYS2) and add its bin folder to PATH\n"
+      << "  Linux:   sudo apt install g++   (or your distribution's equivalent)\n"
+      << "  Or set TERSEL_CXX to the compiler to use (e.g. clang++, or a full path to g++).\n"
+      << "  The VM commands (check/test/run/fmt) work without a C++ compiler.";
+    throw std::runtime_error(m.str());
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
+    if (argc >= 2) {
+        const std::string a1 = argv[1];
+        if (a1 == "--version" || a1 == "-V" || a1 == "version") {
+            std::cout << ailang::tersel_version_string() << "\n";
+            return 0;
+        }
+        if (a1 == "--help" || a1 == "-h" || a1 == "help") {
+            print_usage(std::cout);
+            return 0;
+        }
+    }
     if (argc < 3) {
-        std::cerr << "Usage:\n  tersel <check|test|run|fmt> <file>\n"
-                  << "  tersel build <file> <output_exe> [--link <file_or_lib>] [-l<lib>] [-L<dir>]\n"
-                  << "  tersel patch <file> <fn_name> <patch_file_or_sexpr>\n";
+        print_usage(std::cerr);
         return 1;
     }
     std::string cmd = argv[1];
@@ -137,6 +202,9 @@ int main(int argc, char** argv) {
 
         if (cmd == "build") {
             if (argc < 4) throw std::runtime_error("Missing output path for build");
+            bool cxx_from_env = false;
+            const std::string cxx = resolve_cxx(cxx_from_env);
+            require_cxx(cxx, cxx_from_env);
             std::string out_bin = argv[3];
             std::string gen_cpp = out_bin + ".gen.cpp";
             {
@@ -144,7 +212,8 @@ int main(int argc, char** argv) {
                 ofs << ailang::CppCodegen(prog).generate();
             }
             std::string specs_flag;
-            if (std::filesystem::exists("cpp/winlibs.specs")) {
+            // Local WinLibs workaround (gitignored); only meaningful for the default g++
+            if (!cxx_from_env && std::filesystem::exists("cpp/winlibs.specs")) {
                 specs_flag = " -specs=cpp/winlibs.specs";
             }
             // v0.7: (link ...) entries from the module (+ imported modules) and CLI --link/-l/-L options
@@ -170,17 +239,19 @@ int main(int argc, char** argv) {
             // C sources are compiled separately so C++-only flags (-std=c++17) never reach cc1
             for (size_t ci = 0; ci < c_srcs.size(); ++ci) {
                 std::string obj = out_bin + ".link" + std::to_string(ci) + ".o";
-                std::string c_cmd = "g++ -x c -O2 -c \"" + c_srcs[ci].string() + "\" -o \"" + obj + "\"";
-                if (std::system(c_cmd.c_str()) != 0)
-                    throw std::runtime_error("C compile failed for link source: " + c_srcs[ci].string());
+                std::string c_cmd = cxx + " -x c -O2 -c \"" + c_srcs[ci].string() + "\" -o \"" + obj + "\"";
+                if (run_shell(c_cmd) != 0)
+                    throw std::runtime_error("C compile failed for link source: " + c_srcs[ci].string() +
+                                             " (see compiler output above)");
                 src_args.push_back("\"" + obj + "\"");
             }
-            std::string build_cmd = "g++ -O2 -std=c++17 -static" + specs_flag + " \"" + gen_cpp + "\"";
+            std::string build_cmd = cxx + " -O2 -std=c++17 -static" + specs_flag + " \"" + gen_cpp + "\"";
             for (const auto& a : src_args) build_cmd += " " + a;
             build_cmd += " -o \"" + out_bin + "\"";
             for (const auto& a : lib_args) build_cmd += " " + a;
-            int rc = std::system(build_cmd.c_str());
-            if (rc != 0) throw std::runtime_error("AOT g++ build failed");
+            if (run_shell(build_cmd) != 0)
+                throw std::runtime_error("AOT C++ compile failed (see compiler output above; generated source: " +
+                                         gen_cpp + ")");
             std::cout << "[BUILD] OK: " << out_bin << "\n";
             return 0;
         }

@@ -12,7 +12,25 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Build Tersel CLI
-        run: g++ -O2 -std=c++17 -Wall -Wextra cpp/ailang.cpp -o tersel
+        run: g++ -O2 -std=c++17 -Wall -Wextra -DTERSEL_GIT_REV="\"$(git rev-parse --short HEAD)\"" cpp/ailang.cpp -o tersel
+      - name: Verify CLI --version / --help (v0.7.1)
+        run: |
+          set -e
+          ./tersel --version
+          ./tersel --version | grep -Eq '^tersel [0-9]+\.[0-9]+\.[0-9]+ \([0-9a-f]+\)$'
+          ./tersel --help | grep -q "Usage:"
+          # No arguments: usage on stderr, non-zero exit
+          if ./tersel > /dev/null 2>&1; then echo "expected non-zero exit without arguments"; exit 1; fi
+      - name: Verify missing C++ compiler guidance (v0.7.1)
+        run: |
+          set -e
+          if TERSEL_CXX=no-such-cxx-tersel ./tersel build examples/test_v04_features.ail nocxx_bin 2> nocxx_err.txt; then
+            echo "expected build to fail without a C++ compiler"; exit 1
+          fi
+          grep -q "requires a C++17 compiler" nocxx_err.txt
+          test ! -e nocxx_bin.gen.cpp
+          # VM commands must still work without a C++ compiler
+          TERSEL_CXX=no-such-cxx-tersel ./tersel run examples/test_v04_features.ail
       - name: Run Python prototype tests
         run: python3 test_ailang.py
       - name: Run VM examples and tests

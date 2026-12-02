@@ -77,11 +77,23 @@ Requires any C++17 compiler (`g++`, `clang++`, or MSVC).
 ```bash
 # Linux / macOS / MinGW-w64
 g++ -O2 -std=c++17 cpp/ailang.cpp -o tersel
+
+# For a portable, self-contained binary (no MinGW runtime DLLs needed on Windows)
+g++ -O2 -std=c++17 -static cpp/ailang.cpp -o tersel
 ```
+
+### C++ Compiler Requirement
+
+- `check` / `test` / `run` / `fmt` / `patch` run on the built-in VM and need **no** C++ compiler.
+- `build` (AOT) needs a C++17 compiler at run time: `g++` by default, or the one named in the `TERSEL_CXX` environment variable (e.g. `TERSEL_CXX=clang++`, or a full path to `g++`). If it is missing, `tersel build` stops with install guidance before writing any files.
 
 ### Run, Test, Format, and Compile
 
 ```bash
+# Show version / usage
+./tersel --version
+./tersel --help
+
 # Static type, effect, and contract validation
 ./tersel check examples/test_v04_features.ail
 

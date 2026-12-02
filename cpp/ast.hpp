@@ -10,7 +10,19 @@
 #include <variant>
 #include <vector>
 
+// Single source of truth for the Tersel release version (CLI `--version`, AOT header).
+// Release builds may add the commit: -DTERSEL_GIT_REV=\"abc1234\"
+#define TERSEL_VERSION "0.7.1"
+
 namespace ailang {
+
+inline std::string tersel_version_string() {
+#ifdef TERSEL_GIT_REV
+    return std::string("tersel ") + TERSEL_VERSION + " (" + TERSEL_GIT_REV + ")";
+#else
+    return std::string("tersel ") + TERSEL_VERSION;
+#endif
+}
 
 struct ValidationError : std::runtime_error { using std::runtime_error::runtime_error; };
 struct ContractError   : std::runtime_error { using std::runtime_error::runtime_error; };

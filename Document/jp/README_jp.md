@@ -77,11 +77,23 @@ C++17 対応コンパイラ（`g++`, `clang++`, MSVC）のみでビルドでき�
 ```bash
 # Linux / macOS / MinGW-w64
 g++ -O2 -std=c++17 cpp/ailang.cpp -o tersel
+
+# 配布用の単体バイナリ（Windows で MinGW のランタイム DLL が不要になる）
+g++ -O2 -std=c++17 -static cpp/ailang.cpp -o tersel
 ```
+
+### C++ コンパイラが必要な場面
+
+- `check` / `test` / `run` / `fmt` / `patch` は内蔵 VM で動くため、C++ コンパイラは**不要**です。
+- `build`（AOT）には実行時に C++17 コンパイラが必要です。既定は `g++` で、環境変数 `TERSEL_CXX` で別のものを指定できます（例: `TERSEL_CXX=clang++`、または `g++` のフルパス）。見つからないときは、ファイルを書き出す前に導入方法を表示して停止します。
 
 ### 実行・検証・整形・AOT コンパイル
 
 ```bash
+# バージョン・使い方の表示
+./tersel --version
+./tersel --help
+
 # 静的型・エフェクト・契約の検証
 ./tersel check examples/test_v04_features.ail
 
