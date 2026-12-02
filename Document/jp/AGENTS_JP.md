@@ -37,11 +37,12 @@
 | パス | 役割 |
 |---|---|
 | [README_jp.md](README_jp.md) | 日本語版 README（[English](../../README.md)） |
-| [SPEC_jp.md](SPEC_jp.md) | 日本語版 言語仕様書 v0.4〜v0.6（[English](../../SPEC.md)） |
+| [SPEC_jp.md](SPEC_jp.md) | 日本語版 言語仕様書 v0.4〜v0.7（[English](../../SPEC.md)） |
 | [01_primes_1000_jp.md](01_primes_1000_jp.md) | 第1回レポート（[English](../01_primes_1000.md)） |
 | [02_pi_10000_jp.md](02_pi_10000_jp.md) | 第2回レポート（[English](../02_pi_10000.md)） |
 | [03_language_spec_plan_jp.md](03_language_spec_plan_jp.md) | 第3回計画書（[English](../03_language_spec_plan.md)） |
 | [04_phase2_3_v06_jp.md](04_phase2_3_v06_jp.md) | 第4回レポート：Phase 2/3 実装（[English](../04_phase2_3_v06.md)） |
+| [05_v07_mut_ffi_jp.md](05_v07_mut_ffi_jp.md) | 第5回レポート：Stage 4.1 (v0.7) `!(mut)` 分離・C ABI FFI（[English](../05_v07_mut_ffi.md)） |
 | `cpp/` | C++17 リファレンス実装（`ast.hpp`, `parser.hpp`, `typecheck.hpp`, `vm.hpp`, `codegen.hpp`, `ailang.cpp`） |
 | `compare_tokens.py` | フォーマット別のバイト数・行数・概算トークン数計測スクリプト |
 | `examples/` | 検証・ベンチマーク用サンプルコード群 |

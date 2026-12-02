@@ -104,3 +104,14 @@ tersel fmt   <file>
 - **ストリーム融合パイプライン**: `(|> src (filter ...) (map ...) (take n) (sum | count | fold | any | all | collect | each))` — コンパイル時に中間配列ゼロの単一ループへ融合
 - **テキスト・正規表現・バイナリ操作**: `scan_lines`, `fields`, `split`, `join`, `trim`, `re_match`, `re_find`, `re_sub`, `bytes` (`bytes_new`, `bytes_len`, `bytes_get`, `bytes_set`, `pack`, `unpack`), `hash`, `sort`
 - **ファイル I/O とモジュール**: `!(fs)` エフェクト（`read_text`, `write_text`, `read_bytes`, `write_bytes`, `file_exists`）, `(use "module.ail")`
+
+## 7. Phase 4 / Stage 4.1 拡張仕様（v0.7）
+
+- **厳格な `!(mut)` エフェクト分離**:
+  - 破壊的コンテナ操作（`put`, `vec_push`, `vec_pop`, `sb_push`, `sb_fmt`, `map_put`, `map_del`, `madd`, `set_add`, `set_del`, `bytes_set`, `sort`）は、対象が関数内で新規生成されたローカルコンテナ（`vec`, `vec_new`, `vec_lit`, `arr_fixed`, `sbuf`, `map_new`, `set_new`, `bytes_new`, `pack`, `scan_lines`, `fields`, `split`）であることが静的に証明できない限り `!(mut)` エフェクトを必須とする。
+  - `!(mut)` 関数を呼び出す際、参照コンテナ引数がすべてローカル新規生成であれば呼び出し元に `!(mut)` を要求しない。
+- **C ABI FFI 最小版（`!(ffi)`, `extern`, `link`）— AOT 専用**:
+  - `(link "file.c" | "lib" | "-lfoo")` — `tersel build` 時に C/C++/オブジェクトファイルまたはライブラリをリンク（CLI の `--link`, `-l`, `-L` も対応）。
+  - `(extern name ((arg Type)...) RetType [!(ffi ...)])` — C ABI 外部関数を宣言（`ffi` エフェクトは自動付与。許可型：固定幅数値、`Bool`、`Str`（`const char*`）、戻り値のみ `Void`）。予約名・接頭辞衝突（`main`, `abs`, `div`, `fn_*`, `ail_*`, `v_*`, `st_*`, `en_*`, `__*`）は型検査で拒否。
+  - **文字列所有権**: `Str` を返す `extern` 関数は静的または借用 `const char*`（または `NULL` → `""`）を返す前提とし、Tersel は即座にコピーして `free()` は行わない。
+  - **VM ガード**: `extern` を含むモジュールを `tersel run` / `tersel test` で実行すると、AOT 専用（`tersel build` を使用）である旨のエラーで即座に終了する。

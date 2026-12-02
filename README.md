@@ -98,9 +98,11 @@ AILANG_MEM_STATS=1 ./tersel run examples/pi_10000_v04.ail
 ./tersel build examples/pi_10000_v04.ail pi_10000_v04
 ./pi_10000_v04
 
-# Run Phase 2 (v0.5) & Phase 3 (v0.6) feature suites (VM & AOT)
+# Run Phase 2 (v0.5), Phase 3 (v0.6), and Stage 4.1 (v0.7) feature suites
 ./tersel run examples/test_v05_phase2.ail
 ./tersel run examples/test_v06_phase3.ail
+./tersel run examples/test_v07_mut.ail
+./tersel build examples/test_v07_ffi.ail test_v07_ffi && ./test_v07_ffi
 
 # Patch a single function and re-validate + normalize the module
 ./tersel patch <file> <fn_name> <patch_file_or_sexpr>
@@ -110,11 +112,11 @@ AILANG_MEM_STATS=1 ./tersel run examples/pi_10000_v04.ail
 
 ## Repository Layout
 
-- [SPEC.md](SPEC.md) — Tersel v0.4–v0.6 language specification ([日本語](Document/jp/SPEC_jp.md))
+- [SPEC.md](SPEC.md) — Tersel v0.4–v0.7 language specification ([日本語](Document/jp/SPEC_jp.md))
 - [AGENTS.md](AGENTS.md) — Project design principles & development guidelines ([日本語](Document/jp/AGENTS_JP.md))
 - [cpp/](cpp/) — C++17 reference implementation (`ast.hpp`, `parser.hpp`, `typecheck.hpp`, `vm.hpp`, `codegen.hpp`, `ailang.cpp`)
-- [examples/](examples/) — Sample programs and benchmarks (`test_v04_features.ail`, `test_v05_phase2.ail`, `test_v06_phase3.ail`, `pi_10000_v04.ail`, etc.)
-- [Document/](Document/) — Design notes, benchmark reports (`01`–`04`), and roadmap (English; Japanese translations in `Document/jp/`)
+- [examples/](examples/) — Sample programs and benchmarks (`test_v04_features.ail`, `test_v05_phase2.ail`, `test_v06_phase3.ail`, `test_v07_mut.ail`, `test_v07_ffi.ail`, `pi_10000_v04.ail`, etc.)
+- [Document/](Document/) — Design notes, benchmark reports (`01`–`05`), and roadmap (English; Japanese translations in `Document/jp/`)
 
 ---
 
@@ -122,8 +124,11 @@ AILANG_MEM_STATS=1 ./tersel run examples/pi_10000_v04.ail
 
 - **v0.4 (Completed)**: Flat `do`/`var` blocks, `for`/`forr`, `break`/`continue`, `when`/`guard`/`cond`, compound assignments, bitwise ops, `StrBuf`/`fmt`, `tersel fmt`, flat C++ AOT output.
 - **v0.5 (Completed)**: Fixed-width primitives (`i8`–`u64`, `f32`), generic `Vec<T>`, `Arr<T,N>`, `Map<K,V>`, `Set<T>`, value `struct`/`enum`/`Tuple`, `Opt`/`Res`/`?` error propagation, exhaustive `match`, `defer`, `prop` property tests, `tersel patch`, RC=1 in-place CoW.
-- **v0.6 (Completed — Current)**: Monomorphized generics, `|>` stream fusion, zero-copy `Slice<T>`/`StrView`, `scan_lines`/`fields`/`split`/`join`, regex `re_*`, binary `Bytes` (`pack`/`unpack`), `!(fs)` I/O, `(use ...)` modules. (See [04_phase2_3_v06.md](Document/04_phase2_3_v06.md))
-- **v1.0 (Planned)**: Strict `!(mut)` effect isolation, work-stealing `par_map`/`par_reduce`, `Tensor<T>` SIMD/NPU offload, binary AST (`.tslb`).
+- **v0.6 (Completed)**: Monomorphized generics, `|>` stream fusion, zero-copy `Slice<T>`/`StrView`, `scan_lines`/`fields`/`split`/`join`, regex `re_*`, binary `Bytes` (`pack`/`unpack`), `!(fs)` I/O, `(use ...)` modules. (See [04_phase2_3_v06.md](Document/04_phase2_3_v06.md))
+- **v0.7 (Completed — Current / Stage 4.1)**: Strict whitelist-based `!(mut)` effect isolation (local fresh containers stay pure), `!(ffi)` effect, minimal C ABI `extern` & `link` (AOT-only, explicit VM guard). (See [05_v07_mut_ffi.md](Document/05_v07_mut_ffi.md))
+- **v0.8 (Planned / Stage 4.2)**: Thin 1-token FFI wrappers for CSV/table aggregation & numerical kernels, plus Python (`pandas`) vs. Tersel (AOT + C ABI) benchmarks.
+- **v0.9 (Planned / Stage 4.3a)**: Structured data parallelism (`par_for`/`par_map`/`par_reduce`), `Tensor<T>` with AVX2/SIMD vectorization.
+- **v1.0 (Planned / Stage 4.3b)**: DirectML/OpenVINO NPU offload, binary AST (`.tslb`), and v1.0 specification freeze.
 
 ---
 

@@ -45,9 +45,12 @@ Building on the validated foundation from Reports #1 ([01_primes_1000.md](01_pri
 
 ```mermaid
 flowchart LR
-    P1["Phase 1 (v0.4 - Done)<br>Flat do/var, for/forr<br>StrBuf/fmt, tersel fmt<br>Flat C++ AOT"] --> P2["Phase 2 (v0.5)<br>Vec/Map/struct/enum<br>Opt/Res/?, match, prop<br>RC=1 CoW, patch"]
-    P2 --> P3["Phase 3 (v0.6)<br>Monomorphized generics<br>Stream fusion (|>)<br>Zero-copy I/O & Bytes"]
-    P3 --> P4["Phase 4 (v1.0)<br>Strict !(mut) effects<br>Work-stealing par_*<br>Tensor/SIMD/NPU, .tslb"]
+    P1["Phase 1 (v0.4 - Done)<br>Flat do/var, for/forr<br>StrBuf/fmt, tersel fmt"] --> P2["Phase 2 (v0.5 - Done)<br>Vec/Map/struct/enum<br>Opt/Res/?, match, prop"]
+    P2 --> P3["Phase 3 (v0.6 - Done)<br>Monomorphized generics<br>Stream fusion (|>)<br>Zero-copy I/O & Bytes"]
+    P3 --> P41["v0.7 (Stage 4.1 - Done)<br>Strict !(mut) isolation<br>!(ffi), extern & link"]
+    P41 --> P42["v0.8 (Stage 4.2)<br>1-token FFI wrappers<br>pandas vs Tersel bench"]
+    P42 --> P43["v0.9 (Stage 4.3a)<br>par_for/map/reduce<br>Tensor/AVX2 SIMD"]
+    P43 --> P44["v1.0 (Stage 4.3b)<br>NPU offload, .tslb<br>Spec freeze"]
 ```
 
 ### Phase 1 (v0.4 — Completed)
@@ -64,6 +67,8 @@ flowchart LR
 * Monomorphized generics (`type_params`, `call_t`), `|>` stream fusion (`map`/`filter`/`take`/`fold`/`sum`/`count`/`any`/`all`/`collect`/`each` lowered to single loops).
 * `!(fs)` I/O, `scan_lines`/`fields`/`split`/`join`/`trim`, regex `re_*`, binary `Bytes` `pack`/`unpack`, `hash`, `sort`, `use` modules. (See [04_phase2_3_v06.md](04_phase2_3_v06.md))
 
-### Phase 4 (v1.0)
-* Strict `!(mut)` / `MutVec<T>` isolation, work-stealing `par_for`/`par_map`/`par_reduce`.
-* `Tensor<T>` with AVX2 SIMD and DirectML/OpenVINO offload via C ABI `extern`, plus binary AST (`.tslb`).
+### Phase 4 — Staged Roadmap (v0.7 – v1.0)
+* **v0.7 (Stage 4.1 — Completed)**: Whitelist-based `!(mut)` effect isolation (local fresh containers stay pure; non-local mutations require `!(mut)`), `!(ffi)` effect, minimal C ABI `extern` & `link` (AOT-only, explicit VM error). (See [05_v07_mut_ffi.md](05_v07_mut_ffi.md))
+* **v0.8 (Stage 4.2 — Planned)**: Thin 1-token Tersel wrapper modules over C ABI libraries (CSV/table aggregation & numerical kernels) and **Python (`pandas`) vs. Tersel (AOT + C ABI)** token/speed/memory benchmarks.
+* **v0.9 (Stage 4.3a — Planned)**: Structured data parallelism (`par_for`/`par_map`/`par_reduce`) backed by `!(mut)` purity guarantees, plus `Tensor<T>` with AVX2/SIMD vectorization.
+* **v1.0 (Stage 4.3b — Planned)**: DirectML/OpenVINO NPU offload, binary AST (`.tslb`), and v1.0 specification freeze.

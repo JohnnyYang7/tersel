@@ -37,11 +37,12 @@ Before adding any syntax, opcode, or built-in:
 | Path | Role |
 |---|---|
 | [README.md](README.md) | Project overview, benchmarks, quick start ([日本語](Document/jp/README_jp.md)) |
-| [SPEC.md](SPEC.md) | Tersel v0.4–v0.6 language specification ([日本語](Document/jp/SPEC_jp.md)) |
+| [SPEC.md](SPEC.md) | Tersel v0.4–v0.7 language specification ([日本語](Document/jp/SPEC_jp.md)) |
 | [Document/01_primes_1000.md](Document/01_primes_1000.md) | Report #1: S-expr & C++ AOT baseline ([日本語](Document/jp/01_primes_1000_jp.md)) |
 | [Document/02_pi_10000.md](Document/02_pi_10000.md) | Report #2: `BytecodeVM` & deterministic RC ([日本語](Document/jp/02_pi_10000_jp.md)) |
 | [Document/03_language_spec_plan.md](Document/03_language_spec_plan.md) | Report #3: 10-language survey & v0.4–v1.0 roadmap ([日本語](Document/jp/03_language_spec_plan_jp.md)) |
 | [Document/04_phase2_3_v06.md](Document/04_phase2_3_v06.md) | Report #4: Phase 2 (v0.5) & Phase 3 (v0.6) implementation ([日本語](Document/jp/04_phase2_3_v06_jp.md)) |
+| [Document/05_v07_mut_ffi.md](Document/05_v07_mut_ffi.md) | Report #5: Stage 4.1 (v0.7) strict `!(mut)` & C ABI FFI ([日本語](Document/jp/05_v07_mut_ffi_jp.md)) |
 | `cpp/` | C++17 reference implementation (`ast.hpp`, `parser.hpp`, `typecheck.hpp`, `vm.hpp`, `codegen.hpp`, `ailang.cpp`) |
 | `compare_tokens.py` | Byte, line, and approximate LLM token counter |
 | `examples/` | Sample programs and benchmarks |

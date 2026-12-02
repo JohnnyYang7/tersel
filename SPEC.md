@@ -104,3 +104,14 @@ tersel fmt   <file>
 - **Stream Fusion Pipelines**: `(|> src (filter ...) (map ...) (take n) (sum | count | fold | any | all | collect | each))` — fused at compile time into a single zero-allocation loop
 - **Text, Regex & Binary Primitives**: `scan_lines`, `fields`, `split`, `join`, `trim`, `re_match`, `re_find`, `re_sub`, `bytes` (`bytes_new`, `bytes_len`, `bytes_get`, `bytes_set`, `pack`, `unpack`), `hash`, `sort`
 - **Filesystem I/O & Modules**: `!(fs)` effect (`read_text`, `write_text`, `read_bytes`, `write_bytes`, `file_exists`), `(use "module.ail")`
+
+## 7. Phase 4 / Stage 4.1 Extensions (v0.7)
+
+- **Strict `!(mut)` Effect Isolation**:
+  - In-place container mutations (`put`, `vec_push`, `vec_pop`, `sb_push`, `sb_fmt`, `map_put`, `map_del`, `madd`, `set_add`, `set_del`, `bytes_set`, `sort`) require `!(mut)` unless the target is provably a freshly allocated local container (`vec`, `vec_new`, `vec_lit`, `arr_fixed`, `sbuf`, `map_new`, `set_new`, `bytes_new`, `pack`, `scan_lines`, `fields`, `split`).
+  - Calling a `!(mut)` Tersel function with only fresh local containers does not require `!(mut)` on the caller.
+- **Minimal C ABI FFI (`!(ffi)`, `extern`, `link`) — AOT-Only**:
+  - `(link "file.c" | "lib" | "-lfoo")` — links C/C++/object files or libraries in `tersel build` (also supports CLI `--link`, `-l`, `-L`).
+  - `(extern name ((arg Type)...) RetType [!(ffi ...)])` — declares a C ABI function (`ffi` effect is auto-attached; allowed types: fixed-width numerics, `Bool`, `Str` as `const char*`, and `Void` return). Reserved/conflicting C/codegen names (`main`, `abs`, `div`, `fn_*`, `ail_*`, `v_*`, `st_*`, `en_*`, `__*`) are rejected.
+  - **String ownership**: `extern` functions returning `Str` must return a static or borrowed `const char*` (or `NULL`, converted to `""`); Tersel copies the string immediately and never calls `free()`.
+  - **VM guard**: Running or testing a module with `extern` declarations on `BytecodeVM` fails fast with an AOT-only diagnostic directing users to `tersel build`.

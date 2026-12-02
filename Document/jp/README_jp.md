@@ -98,9 +98,11 @@ AILANG_MEM_STATS=1 ./tersel run examples/pi_10000_v04.ail
 ./tersel build examples/pi_10000_v04.ail pi_10000_v04
 ./pi_10000_v04
 
-# Phase 2 (v0.5) / Phase 3 (v0.6) 機能テストスイートの実行
+# Phase 2 (v0.5) / Phase 3 (v0.6) / Stage 4.1 (v0.7) 機能テストスイートの実行
 ./tersel run examples/test_v05_phase2.ail
 ./tersel run examples/test_v06_phase3.ail
+./tersel run examples/test_v07_mut.ail
+./tersel build examples/test_v07_ffi.ail test_v07_ffi && ./test_v07_ffi
 
 # 関数単位の局所パッチ適用＋型検証＋正規化
 ./tersel patch <file> <fn_name> <patch_file_or_sexpr>
@@ -110,11 +112,11 @@ AILANG_MEM_STATS=1 ./tersel run examples/pi_10000_v04.ail
 
 ## リポジトリ構成
 
-- [SPEC_jp.md](SPEC_jp.md) — Tersel v0.4〜v0.6 言語仕様書（[English](../../SPEC.md)）
+- [SPEC_jp.md](SPEC_jp.md) — Tersel v0.4〜v0.7 言語仕様書（[English](../../SPEC.md)）
 - [AGENTS_JP.md](AGENTS_JP.md) — 開発ルール・設計指針（[English](../../AGENTS.md)）
 - `cpp/` — C++17 リファレンス実装（`ast.hpp`, `parser.hpp`, `typecheck.hpp`, `vm.hpp`, `codegen.hpp`, `ailang.cpp`）
-- `examples/` — サンプルコード・ベンチマーク（`test_v04_features.ail`, `test_v05_phase2.ail`, `test_v06_phase3.ail`, `pi_10000_v04.ail` 等）
-- [Document/](../) — 設計資料・比較実験レポート（`01`〜`04`）・ロードマップ（英語正本＋`Document/jp/`）
+- `examples/` — サンプルコード・ベンチマーク（`test_v04_features.ail`, `test_v05_phase2.ail`, `test_v06_phase3.ail`, `test_v07_mut.ail`, `test_v07_ffi.ail`, `pi_10000_v04.ail` 等）
+- [Document/](../) — 設計資料・比較実験レポート（`01`〜`05`）・ロードマップ（英語正本＋`Document/jp/`）
 
 ---
 
@@ -122,8 +124,11 @@ AILANG_MEM_STATS=1 ./tersel run examples/pi_10000_v04.ail
 
 - **v0.4（完了）**: フラット `do`/`var` ブロック、`for`/`forr`、`break`/`continue`、`when`/`guard`/`cond`、複合代入、ビット演算、`StrBuf`/`fmt`、`tersel fmt`、フラット C++ AOT 出力。
 - **v0.5（完了）**: 固定幅数値型（`i8`〜`u64`, `f32`）、汎用 `Vec<T>`・`Arr<T,N>`・`Map<K,V>`・`Set<T>`、値型 `struct`/`enum`/`Tuple`、`Opt`/`Res`/`?` エラー伝播、網羅的 `match`、`defer`、プロパティテスト `prop`、関数単位パッチ `tersel patch`、RC=1 In-place CoW 最適化。
-- **v0.6（完了・現在）**: 単相化ジェネリクス、`|>` ストリーム融合、ゼロコピー `Slice<T>`/`StrView`、`scan_lines`/`fields`/`split`/`join`、正規表現 `re_*`、バイナリ `Bytes`（`pack`/`unpack`）、`!(fs)` I/O、`(use ...)` モジュール。（詳細: [04_phase2_3_v06_jp.md](04_phase2_3_v06_jp.md)）
-- **v1.0（計画）**: 厳格な `!(mut)` エフェクト分離、ワークスティーリング `par_map`/`par_reduce`、`Tensor<T>` SIMD/NPU オフロード、バイナリ AST（`.tslb`）。
+- **v0.6（完了）**: 単相化ジェネリクス、`|>` ストリーム融合、ゼロコピー `Slice<T>`/`StrView`、`scan_lines`/`fields`/`split`/`join`、正規表現 `re_*`、バイナリ `Bytes`（`pack`/`unpack`）、`!(fs)` I/O、`(use ...)` モジュール。（詳細: [04_phase2_3_v06_jp.md](04_phase2_3_v06_jp.md)）
+- **v0.7（完了・現在 / Stage 4.1）**: ホワイトリスト方式の厳格な `!(mut)` エフェクト分離（ローカル新規コンテナは純粋扱い）、`!(ffi)` エフェクト、C ABI 最小版 `extern` / `link`（AOT 専用、VM ガード付き）。（詳細: [05_v07_mut_ffi_jp.md](05_v07_mut_ffi_jp.md)）
+- **v0.8（計画 / Stage 4.2）**: CSV/テーブル集計・数値計算向けの薄い 1 トークン語彙 FFI ラッパーと、Python (`pandas`) vs. Tersel (AOT + C ABI) ベンチマーク比較。
+- **v0.9（計画 / Stage 4.3a）**: 構造化データ並列 `par_for`/`par_map`/`par_reduce`、`Tensor<T>` / AVX2 SIMD ベクトル化。
+- **v1.0（計画 / Stage 4.3b）**: DirectML/OpenVINO NPU オフロード、バイナリ AST（`.tslb`）、v1.0 仕様凍結。
 
 ---
 
