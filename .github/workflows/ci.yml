@@ -44,6 +44,7 @@ jobs:
           ./tersel run examples/test_v05_phase2.ail
           ./tersel run examples/test_v06_phase3.ail
           ./tersel run examples/test_v07_mut.ail
+          ./tersel run examples/test_v072_stmt_void.ail
       - name: Verify v0.7 effect checks (mut / ffi)
         run: |
           set -e
@@ -75,3 +76,5 @@ jobs:
           ./test_v07_mut_bin
           ./tersel build examples/test_v07_ffi.ail test_v07_ffi_bin
           ./test_v07_ffi_bin
+          ./tersel build examples/test_v072_stmt_void.ail test_v072_bin
+          ./test_v072_bin

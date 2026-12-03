@@ -1,4 +1,4 @@
-// Tersel (formerly AILang) v0.4-v0.7.1: CLI Entrypoint (check, test, run, build, fmt, patch, --version, --help)
+// Tersel (formerly AILang) v0.4-v0.7.2: CLI Entrypoint (check, test, run, build, fmt, patch, --version, --help)
 // Compatible with both g++ (MinGW-w64 / Linux) and MSVC (Visual Studio).
 
 #include "ast.hpp"

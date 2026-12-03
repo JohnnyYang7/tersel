@@ -74,7 +74,7 @@ Tersel（初期試作名：AILang）は、AI エージェントのために設�
 ### 比較・論理・I/O
 - `==`, `!=`（`void` 以外の同一型 -> `bool`）
 - `<`, `<=`, `>`, `>=`（同一数値型 -> `bool`）
-- `and`, `or`, `not`
+- `and`, `or`（可変長：2 個以上の `bool` 引数、右結合・短絡評価）, `not`
 - `(print str)` — `!(io)` エフェクトが必須
 
 ## CLI コマンド
@@ -115,3 +115,59 @@ tersel fmt   <file>
   - `(extern name ((arg Type)...) RetType [!(ffi ...)])` — C ABI 外部関数を宣言（`ffi` エフェクトは自動付与。許可型：固定幅数値、`Bool`、`Str`（`const char*`）、戻り値のみ `Void`）。予約名・接頭辞衝突（`main`, `abs`, `div`, `fn_*`, `ail_*`, `v_*`, `st_*`, `en_*`, `__*`）は型検査で拒否。
   - **文字列所有権**: `Str` を返す `extern` 関数は静的または借用 `const char*`（または `NULL` → `""`）を返す前提とし、Tersel は即座にコピーして `free()` は行わない。
   - **VM ガード**: `extern` を含むモジュールを `tersel run` / `tersel test` で実行すると、AOT 専用（`tersel build` を使用）である旨のエラーで即座に終了する。
+
+## 8. 言語エルゴノミクス・AI 修正ループ改善（v0.7.2）
+
+- **`and` / `or` の可変長化**: `(and a b c ...)` および `(or a b c ...)` が 2 個以上の `bool` 引数を受理（パーサが右結合に展開し、`tersel fmt` はフラットな形に正規化）。
+- **`put`, `=`, `while` の戻り値を `void` に統一**: `(put arr idx val)`、`(= name expr)`、`(while cond ...)` はすべて `void` を返す（`+=`・`for`・`when`・`vec_push`・`map_put`・`set_add` 等と統一され、`if` の両枝に自由に混在可能）。
+
+## 9. 組み込み関数シグネチャ・クイックリファレンス
+
+### よくある落とし穴
+- **`if` の両枝は同一型が必要**: すべての文（`put`, `=`, `+=`〜`^=`, `while`, `for`, `when`, `vec_push`, `map_put`, `set_add` 等）は `void` を返す。単一分岐の副作用には `void` を返す `(when cond stmt...)` を使う。
+- **暗黙の数値変換なし**: `(to_float n)`, `(to_int x)`, `(as Type expr)` を使う。
+- **空の `Vec`**: 必ず要素型を指定する（例: `(vec_lit i64)`, `(vec_lit str)`）。
+- **`do` ブロック**: 文を順に評価し、**最後の式**の値を返す。
+- **`test` 式**: `(test name (solve arg...) expected)` は直接値比較を行うため `(== ...)` で包まない。
+
+### コンテナ（`Vec`, `Map`, `Set`）
+| 関数 | シグネチャ | 備考 |
+|---|---|---|
+| `vec_new` | `(vec_new T size:i64 init:T) -> (Vec T)` | `init` で初期化した `size` 要素を確保 |
+| `vec_lit` | `(vec_lit T e1 e2 ...) -> (Vec T)` | 空は `(vec_lit T)` |
+| `vec_push` | `(vec_push v:(Vec T) x:T) -> void` | 末尾に `x` を追加 |
+| `vec_pop` | `(vec_pop v:(Vec T)) -> T` | 末尾を取り出して返す |
+| `at` | `(at v:(Vec T) idx:i64) -> T` | 境界検査付き読み取り |
+| `put` | `(put v:(Vec T) idx:i64 val:T) -> void` | インプレース更新（戻り値 `void`） |
+| `len` | `(len x) -> i64` | `Vec`, `str`, `sbuf`, `IntArr` に対応 |
+| `sort` | `(sort v:(Vec T)) -> void` | インプレース昇順ソート |
+| `map_new` | `(map_new K V) -> (Map K V)` | 空マップ生成 |
+| `map_put` | `(map_put m:(Map K V) k:K v:V) -> void` | 挿入または上書き |
+| `map_get` | `(map_get m:(Map K V) k:K) -> (Opt V)` | `(some v)` または `none` を返す |
+| `map_has` | `(map_has m:(Map K V) k:K) -> bool` | キー存在確認 |
+| `map_del` | `(map_del m:(Map K V) k:K) -> bool` | キー削除 |
+| `madd` | `(madd m:(Map K N) k:K delta:N) -> void` | 数値加算（未登録時は `delta` を挿入） |
+| `set_new` | `(set_new T) -> (Set T)` | 空集合生成 |
+| `set_add` | `(set_add s:(Set T) x:T) -> void` | 要素追加 |
+| `set_has` | `(set_has s:(Set T) x:T) -> bool` | 要素存在確認 |
+| `set_del` | `(set_del s:(Set T) x:T) -> bool` | 要素削除 |
+
+### 文字列と `StrBuf`
+| 関数 | シグネチャ | 備考 |
+|---|---|---|
+| `cat` | `(cat s1:str s2:str ...) -> str` | 2 個以上の文字列を連結 |
+| `slice` | `(slice s:str start:i64 end:i64) -> str` | 部分文字列 `[start, end)` |
+| `str_contains` / `str_replace` | `(str_contains s sub) -> bool`, `(str_replace s old new) -> str` | 部分一致 / 全置換 |
+| `str_upper` / `str_lower` / `trim` | `(op s:str) -> str` | 大文字・小文字・前後空白除去 |
+| `split` / `fields` | `(split s delim) -> (Vec str)`, `(fields s sep) -> (Vec str)` | `fields` に `""` 指定で空白分割 |
+| `join` / `scan_lines` | `(join xs:(Vec str) sep) -> str`, `(scan_lines s) -> (Vec str)` | 結合 / 行分割 |
+| `int_to_str` / `float_to_str` | `(int_to_str n:i64) -> str` | 数値を文字列化 |
+| `fmt` | `(fmt "pat {}" args...) -> str` | `{}` または `{:0Nd}` / `%0Nd` |
+| `sbuf` / `sb_push` / `sb_fmt` / `sb_str` | `(sbuf)->sbuf`, `(sb_push sb s)->void`, `(sb_str sb)->str` | 高速文字列ビルダー |
+
+### 構造体・列挙型・`Opt`/`Res`・`match`・タプル・パイプライン
+- **Struct**: `(struct S (x i64) (y i64))` -> `(make S 1 2)`, `(. s x)`, `(with s x 10)`
+- **Enum & Match**（網羅性検査あり）: `(match opt ((some v) v) (none 0))`, `(match cmd ((Cmd::Add x) x) ((Cmd::Reset) 0))`
+- **Result と `?`**: `(ok v)`, `(err e)`, `(? res_expr)`（`(Res T E)` 関数内で `err` を早期伝播）
+- **Tuple / `divmod`**: `(divmod a b) -> (Tuple i64 i64)`、`tup_get dm 0`（商）と `tup_get dm 1`（余り）
+- **ストリーム融合（`|>`）**: `(|> xs (filter (lam (x) (> x 0))) (map (lam (x) (* x 2))) (sum))` — 終端：`sum`, `count`, `fold`, `any`, `all`, `collect`, `each`。

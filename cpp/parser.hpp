@@ -622,6 +622,19 @@ class SExprParser {
             "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^="
         };
 
+        if (op == "and" || op == "or") {
+            if (node.items.size() < 3)
+                throw ValidationError("Logical op '" + op + "' requires at least 2 args");
+            JsonValue acc = sexpr_to_expr(node.items.back());
+            for (size_t i = node.items.size() - 1; i-- > 1;) {
+                JsonObject pair;
+                pair["op"] = JsonValue(op);
+                pair["left"] = sexpr_to_expr(node.items[i]);
+                pair["right"] = std::move(acc);
+                acc = JsonValue(std::move(pair));
+            }
+            return acc;
+        }
         if (bin_ops.count(op)) {
             if (node.items.size() != 3) throw ValidationError("Binary op '" + op + "' requires 2 args");
             obj["op"] = JsonValue(op);
@@ -1739,12 +1752,26 @@ inline std::string format_expr(const JsonValue& expr, int indent) {
     if (op == "field_get") return "(. " + format_expr(expr.get("obj"), indent) + " " + expr.get("field").as_string() + ")";
     if (op == "field_set") return "(with " + format_expr(expr.get("obj"), indent) + " " + expr.get("field").as_string() + " " + format_expr(expr.get("val"), indent) + ")";
     if (op == "vec_new") return "(vec_new " + short_type_name(expr.get("elem_type").as_string()) + " " + format_expr(expr.get("size"), indent) + " " + format_expr(expr.get("init"), indent) + ")";
+    if (op == "vec_lit" || op == "arr_fixed") {
+        std::string s = "(" + op + " " + short_type_name(expr.get("elem_type").as_string());
+        for (const auto& it : expr.get("items").as_array()) s += " " + format_expr(it, indent);
+        return s + ")";
+    }
     if (op == "vec_push") return "(vec_push " + format_expr(expr.get("vec"), indent) + " " + format_expr(expr.get("val"), indent) + ")";
     if (op == "vec_pop") return "(vec_pop " + format_expr(expr.get("arg"), indent) + ")";
     if (op == "map_new") return "(map_new " + short_type_name(expr.get("key_type").as_string()) + " " + short_type_name(expr.get("val_type").as_string()) + ")";
     if (op == "map_get") return "(map_get " + format_expr(expr.get("map"), indent) + " " + format_expr(expr.get("key"), indent) + ")";
     if (op == "map_put") return "(map_put " + format_expr(expr.get("map"), indent) + " " + format_expr(expr.get("key"), indent) + " " + format_expr(expr.get("val"), indent) + ")";
     if (op == "madd") return "(madd " + format_expr(expr.get("map"), indent) + " " + format_expr(expr.get("key"), indent) + " " + format_expr(expr.get("delta"), indent) + ")";
+    if (op == "and" || op == "or") {
+        std::string s = "(" + op + " " + format_expr(expr.get("left"), indent);
+        const JsonValue* cur = &expr.get("right");
+        while (cur->is_object() && cur->has("op") && cur->get("op").as_string() == op) {
+            s += " " + format_expr(cur->get("left"), indent);
+            cur = &cur->get("right");
+        }
+        return s + " " + format_expr(*cur, indent) + ")";
+    }
     if (expr.has("left") && expr.has("right")) {
         return "(" + fmt_op_short(op) + " " + format_expr(expr.get("left"), indent) + " " + format_expr(expr.get("right"), indent) + ")";
     }

@@ -1,0 +1,67 @@
+(mod test_v072_stmt_void
+  ; v0.7.2: statement forms return Void so they can share an `if` with other
+  ; statements (put / = / while / vec_push), and `and` / `or` take 2+ operands.
+  ; These were the most common compile errors in repairbench (2026-12-03).
+
+  ; put (Vec) and vec_push in the two branches of one `if`
+  (fn merge_push ((xs (Vec i64))) (Vec i64)
+    (do
+      (var out (vec_lit i64))
+      (for i 0 (len xs)
+        (val m (len out))
+        (if (and (> m 0) (== (at out (- m 1)) (at xs i)))
+          (put out (- m 1) (* 2 (at xs i)))
+          (vec_push out (at xs i))))
+      out))
+
+  ; put on IntArr and = in the two branches of one `if`
+  (fn arr_or_set ((n i64)) i64
+    (do
+      (var a (vec n 0))
+      (var last 0)
+      (for i 0 n
+        (if (== (% i 2) 0)
+          (put a i i)
+          (= last i)))
+      (+ (at a (- n 2)) last)))
+
+  ; while in one branch, = in the other
+  (fn while_branch ((k i64)) i64
+    (do
+      (var x 0)
+      (if (> k 0)
+        (while (< x k) (+= x 3))
+        (= x -1))
+      x))
+
+  ; variadic and / or (2+ operands)
+  (fn in_box ((x i64) (y i64) (z i64)) bool
+    (and (>= x 0) (< x 10) (>= y 0) (< y 10) (>= z 0)))
+
+  (fn any_neg ((x i64) (y i64) (z i64)) bool
+    (or (< x 0) (< y 0) (< z 0)))
+
+  (fn score () i64
+    (do
+      (val v (merge_push (vec_lit i64 1 1 2 3 3)))
+      (+ (+ (at v 0) (len v))
+         (+ (arr_or_set 6)
+            (+ (while_branch 7)
+               (+ (if (in_box 1 2 3) 100 0) (if (any_neg 1 -2 3) 1000 0)))))))
+
+  (fn main () i64 !(io)
+    (do
+      (val s (score))
+      (print (fmt "score={}" s))
+      s))
+
+  (test merge_push (merge_push (vec_lit i64 1 1 2 3 3)) (vec_lit i64 4 6))
+  (test arr_or_set (arr_or_set 6) 9)
+  (test while_pos (while_branch 7) 9)
+  (test while_neg (while_branch 0) -1)
+  (test in_box_t (in_box 1 2 3) true)
+  (test in_box_f (in_box 1 20 3) false)
+  (test any_neg_t (any_neg 1 -2 3) true)
+  (test any_neg_f (any_neg 1 2 3) false)
+  (test score (score) 1124)
+  (entry main))

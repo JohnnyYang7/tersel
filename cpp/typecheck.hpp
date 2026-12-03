@@ -421,7 +421,7 @@ class TypeChecker {
             if (!is_fresh_local_container(expr.get("value"), local_owned_)) {
                 local_owned_.erase(name);
             }
-            return "Bool";
+            return "Void";
         }
         if (op == "cset") {
             const std::string& name = expr.get("name").as_string();
@@ -444,7 +444,7 @@ class TypeChecker {
             collect_set_vars(expr.get("body"), reassigned);
             for (const auto& rv : reassigned) local_owned_.erase(rv);
             check_expr(expr.get("body"), env, allowed_eff, true, ctx + ".body");
-            return "Bool";
+            return "Void";
         }
         if (op == "for" || op == "forr") {
             if (!is_int_type(check_expr(expr.get("start"), env, allowed_eff, in_loop, ctx + ".start")) ||
@@ -523,8 +523,8 @@ class TypeChecker {
                 throw ValidationError(ctx + ": put idx must be integer");
             std::string vt = check_expr(expr.get("val"), env, allowed_eff, in_loop, ctx + ".val");
             require_mut_if_nonlocal(expr.get("arr"), allowed_eff, "put", ctx);
-            if (at == "IntArr" && vt == "Int") return "Bool";
-            if ((is_compound_of(at, "Vec") || is_compound_of(at, "Arr")) && vt == compound_args(at)[0]) return "Bool";
+            if (at == "IntArr" && vt == "Int") return "Void";
+            if ((is_compound_of(at, "Vec") || is_compound_of(at, "Arr")) && vt == compound_args(at)[0]) return "Void";
             throw ValidationError(ctx + ": put type mismatch for " + at);
         }
         if (op == "arr_len") {

@@ -74,7 +74,7 @@ Source files use `.tsl` (with `.ail` and `.compact.ail` supported for backward c
 ### Comparison, Logic & I/O
 - `==`, `!=` (same non-void type -> `bool`)
 - `<`, `<=`, `>`, `>=` (same numeric type -> `bool`)
-- `and`, `or`, `not`
+- `and`, `or` (variadic: 2 or more `bool` args, right-associative short-circuiting), `not`
 - `(print str)` — requires `!(io)` effect
 
 ## CLI Commands
@@ -115,3 +115,59 @@ tersel fmt   <file>
   - `(extern name ((arg Type)...) RetType [!(ffi ...)])` — declares a C ABI function (`ffi` effect is auto-attached; allowed types: fixed-width numerics, `Bool`, `Str` as `const char*`, and `Void` return). Reserved/conflicting C/codegen names (`main`, `abs`, `div`, `fn_*`, `ail_*`, `v_*`, `st_*`, `en_*`, `__*`) are rejected.
   - **String ownership**: `extern` functions returning `Str` must return a static or borrowed `const char*` (or `NULL`, converted to `""`); Tersel copies the string immediately and never calls `free()`.
   - **VM guard**: Running or testing a module with `extern` declarations on `BytecodeVM` fails fast with an AOT-only diagnostic directing users to `tersel build`.
+
+## 8. Language Ergonomics & AI Repair-Loop Improvements (v0.7.2)
+
+- **Variadic `and` / `or`**: `(and a b c ...)` and `(or a b c ...)` accept 2 or more boolean arguments (expanded right-associatively by the parser and formatted flat by `tersel fmt`).
+- **`put`, `=`, `while` return `void`**: `(put arr idx val)`, `(= name expr)`, and `(while cond ...)` all return `void` (matching `+=`, `for`, `when`, `vec_push`, `map_put`, `set_add`), so any statement form can be freely mixed in `if` branches.
+
+## 9. Built-in Signatures & Quick Reference
+
+### Common Pitfalls
+- **Both branches of `if` must return the exact same type**: all statement forms (`put`, `=`, `+=`–`^=`, `while`, `for`, `when`, `vec_push`, `map_put`, `set_add`, etc.) return `void`; for single-branch side effects, `(when cond stmt...)` also returns `void`.
+- **No implicit numeric coercion**: use `(to_float n)`, `(to_int x)`, or `(as Type expr)`.
+- **Empty `Vec`**: always specify the element type, e.g. `(vec_lit i64)` or `(vec_lit str)`.
+- **`do` blocks**: evaluate statements sequentially and return the value of the **last** expression.
+- **`test` expressions**: `(test name (solve arg...) expected)` compares directly; do not wrap in `(== ...)`.
+
+### Containers (`Vec`, `Map`, `Set`)
+| Function | Signature | Notes |
+|---|---|---|
+| `vec_new` | `(vec_new T size:i64 init:T) -> (Vec T)` | Allocates `size` elements initialized to `init` |
+| `vec_lit` | `(vec_lit T e1 e2 ...) -> (Vec T)` | Empty: `(vec_lit T)` |
+| `vec_push` | `(vec_push v:(Vec T) x:T) -> void` | Appends `x` |
+| `vec_pop` | `(vec_pop v:(Vec T)) -> T` | Pops and returns last element |
+| `at` | `(at v:(Vec T) idx:i64) -> T` | Bounds-checked read |
+| `put` | `(put v:(Vec T) idx:i64 val:T) -> void` | In-place update (returns `void`) |
+| `len` | `(len x) -> i64` | Works on `Vec`, `str`, `sbuf`, `IntArr` |
+| `sort` | `(sort v:(Vec T)) -> void` | In-place ascending sort |
+| `map_new` | `(map_new K V) -> (Map K V)` | Empty map |
+| `map_put` | `(map_put m:(Map K V) k:K v:V) -> void` | Insert or overwrite |
+| `map_get` | `(map_get m:(Map K V) k:K) -> (Opt V)` | Returns `(some v)` or `none` |
+| `map_has` | `(map_has m:(Map K V) k:K) -> bool` | Membership check |
+| `map_del` | `(map_del m:(Map K V) k:K) -> bool` | Delete key |
+| `madd` | `(madd m:(Map K N) k:K delta:N) -> void` | Increment numeric value (inserts `delta` if absent) |
+| `set_new` | `(set_new T) -> (Set T)` | Empty set |
+| `set_add` | `(set_add s:(Set T) x:T) -> void` | Insert element |
+| `set_has` | `(set_has s:(Set T) x:T) -> bool` | Membership check |
+| `set_del` | `(set_del s:(Set T) x:T) -> bool` | Remove element |
+
+### Strings & `StrBuf`
+| Function | Signature | Notes |
+|---|---|---|
+| `cat` | `(cat s1:str s2:str ...) -> str` | Concatenate 2+ strings |
+| `slice` | `(slice s:str start:i64 end:i64) -> str` | Substring `[start, end)` |
+| `str_contains` / `str_replace` | `(str_contains s sub) -> bool`, `(str_replace s old new) -> str` | Substring check / replace all |
+| `str_upper` / `str_lower` / `trim` | `(op s:str) -> str` | Case / whitespace |
+| `split` / `fields` | `(split s delim) -> (Vec str)`, `(fields s sep) -> (Vec str)` | `fields` with `""` splits on whitespace |
+| `join` / `scan_lines` | `(join xs:(Vec str) sep) -> str`, `(scan_lines s) -> (Vec str)` | Join / split lines |
+| `int_to_str` / `float_to_str` | `(int_to_str n:i64) -> str` | Number to string |
+| `fmt` | `(fmt "pat {}" args...) -> str` | `{}` or `{:0Nd}` / `%0Nd` |
+| `sbuf` / `sb_push` / `sb_fmt` / `sb_str` | `(sbuf)->sbuf`, `(sb_push sb s)->void`, `(sb_str sb)->str` | String builder |
+
+### Struct, Enum, Opt, Res, Match, Tuple, Pipelines
+- **Struct**: `(struct S (x i64) (y i64))` -> `(make S 1 2)`, `(. s x)`, `(with s x 10)`
+- **Enum & Match** (exhaustive): `(match opt ((some v) v) (none 0))`, `(match cmd ((Cmd::Add x) x) ((Cmd::Reset) 0))`
+- **Result & `?`**: `(ok v)`, `(err e)`, `(? res_expr)` (propagates `err` in `(Res T E)` functions)
+- **Tuple / `divmod`**: `(divmod a b) -> (Tuple i64 i64)` with `(tup_get dm 0)` (quotient) and `(tup_get dm 1)` (remainder)
+- **Stream Fusion (`|>`)**: `(|> xs (filter (lam (x) (> x 0))) (map (lam (x) (* x 2))) (sum))` — terminals: `sum`, `count`, `fold`, `any`, `all`, `collect`, `each`.

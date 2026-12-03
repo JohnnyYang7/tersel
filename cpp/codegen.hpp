@@ -136,7 +136,8 @@ class CppCodegen {
         const std::string& op = expr.get("op").as_string();
         if (op == "void_lit" || op == "when" || op == "for" || op == "forr" ||
             op == "break" || op == "continue" || op == "cset" || op == "sb_push" || op == "sb_fmt" ||
-            op == "vec_push" || op == "map_put" || op == "madd" || op == "set_add" || op == "bytes_set" || op == "sort")
+            op == "vec_push" || op == "map_put" || op == "madd" || op == "set_add" || op == "bytes_set" || op == "sort" ||
+            op == "arr_set" || op == "set" || op == "while")
             return "Void";
         if (op == "lit") return resolve_t(expr.get("type").as_string());
         if (op == "cast") return resolve_t(expr.get("type").as_string());
@@ -252,8 +253,8 @@ class CppCodegen {
         if (op == "read_bytes") return "(Res Bytes Str)";
         if (op == "write_text" || op == "write_bytes") return "(Res Bool Str)";
         if (op == "eq" || op == "neq" || op == "lt" || op == "lte" || op == "gt" || op == "gte" ||
-            op == "and" || op == "or" || op == "not" || op == "str_contains" || op == "set" ||
-            op == "while" || op == "arr_set" || op == "print" || op == "map_has" || op == "map_del" ||
+            op == "and" || op == "or" || op == "not" || op == "str_contains" ||
+            op == "print" || op == "map_has" || op == "map_del" ||
             op == "set_has" || op == "set_del" || op == "re_match" || op == "file_exists")
             return "Bool";
         if (op == "if") return infer_type(expr.get("then"), env);
@@ -402,7 +403,7 @@ class CppCodegen {
             s += "return " + gen_expr(steps.back(), env) + "; })()";
             return s;
         }
-        if (op == "set") return "([&]() { v_" + expr.get("name").as_string() + " = " + gen_expr(expr.get("value"), env) + "; return true; })()";
+        if (op == "set") return "([&]() { v_" + expr.get("name").as_string() + " = " + gen_expr(expr.get("value"), env) + "; })()";
         if (op == "arr_new") return "ail_arr_new(" + gen_expr(expr.get("size"), env) + ", " + gen_expr(expr.get("init"), env) + ")";
         if (op == "vec_new") {
             std::string et = cpp_type(expr.get("elem_type").as_string());
@@ -574,7 +575,6 @@ class CppCodegen {
             std::ostringstream oss;
             oss << "([&]() { ";
             emit_stmt(expr, env, oss, "");
-            if (op == "while") oss << " return true;";
             oss << " })()";
             return oss.str();
         }
@@ -856,7 +856,10 @@ public:
             << "template <typename T> inline std::shared_ptr<std::vector<T>> ail_vec_new(int64_t sz, T init) { if (sz < 0) throw std::runtime_error(\"Negative vec size\"); return std::make_shared<std::vector<T>>(static_cast<size_t>(sz), init); }\n"
             << "template <typename T> inline T ail_vec_pop(const std::shared_ptr<std::vector<T>>& v) { if (v->empty()) throw std::runtime_error(\"vec_pop empty\"); T x = std::move(v->back()); v->pop_back(); return x; }\n"
             << "template <typename C> inline auto ail_arr_get(const std::shared_ptr<C>& a, int64_t i) { if (i < 0 || static_cast<size_t>(i) >= a->size()) throw std::runtime_error(\"Array index OOB\"); return (*a)[static_cast<size_t>(i)]; }\n"
-            << "template <typename C, typename V> inline bool ail_arr_set(const std::shared_ptr<C>& a, int64_t i, V v) { if (i < 0 || static_cast<size_t>(i) >= a->size()) throw std::runtime_error(\"Array index OOB\"); (*a)[static_cast<size_t>(i)] = v; return true; }\n"
+            << "// v0.7.2: embedded tests compare containers by value, not by shared_ptr identity\n"
+            << "template <typename T> inline bool ail_test_eq(const T& a, const T& b) { return a == b; }\n"
+            << "template <typename T> inline bool ail_test_eq(const std::shared_ptr<T>& a, const std::shared_ptr<T>& b) { return (a && b) ? (*a == *b) : (a == b); }\n"
+            << "template <typename C, typename V> inline void ail_arr_set(const std::shared_ptr<C>& a, int64_t i, V v) { if (i < 0 || static_cast<size_t>(i) >= a->size()) throw std::runtime_error(\"Array index OOB\"); (*a)[static_cast<size_t>(i)] = v; }\n"
             << "template <typename T> inline AilSlice<T> ail_slice_of(const std::shared_ptr<std::vector<T>>& v, int64_t s, int64_t e) { if (s < 0) s = 0; if (e < s) e = s; if (static_cast<size_t>(e) > v->size()) e = static_cast<int64_t>(v->size()); return AilSlice<T>{v, nullptr, static_cast<size_t>(s), static_cast<size_t>(e - s)}; }\n"
             << "inline AilSlice<char> ail_strv(const std::string& s, int64_t st, int64_t en) { if (st < 0) st = 0; if (en < st) en = st; if (static_cast<size_t>(en) > s.size()) en = static_cast<int64_t>(s.size()); return AilSlice<char>{nullptr, std::make_shared<std::string>(s), static_cast<size_t>(st), static_cast<size_t>(en - st)}; }\n"
             << "template <typename K, typename V> inline std::optional<V> ail_map_get(const std::shared_ptr<std::map<K, V>>& m, const K& k) { auto it = m->find(k); if (it == m->end()) return std::nullopt; return it->second; }\n"
@@ -1010,7 +1013,7 @@ public:
                 std::string exp_str = gen_expr(tc.get("expect"), empty_env);
                 std::string cmp = is_float_type(fn_returns_[fn_name])
                     ? "(std::abs((" + call_str + ") - (" + exp_str + ")) <= 1e-9)"
-                    : "((" + call_str + ") == (" + exp_str + "))";
+                    : "ail_test_eq((" + call_str + "), (" + exp_str + "))";
                 out << "        if (!" << cmp << ") { std::cerr << \"[TEST] FAIL: "
                     << tc.get("name").as_string() << "\\n\"; return 1; }\n";
             }

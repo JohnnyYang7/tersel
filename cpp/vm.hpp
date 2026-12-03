@@ -605,8 +605,8 @@ class BytecodeVM {
             const std::string& name = expr.get("name").as_string();
             compile_expr(expr.get("value"), ctx);
             ctx.emit(OpCode::STORE_LOCAL, ctx.env.at(name).first);
-            ctx.emit(OpCode::LOAD_CONST, add_const(VMVal::make_bool(true)));
-            return "Bool";
+            ctx.emit(OpCode::LOAD_CONST, add_const(VMVal::make_void()));
+            return "Void";
         }
         if (op == "cset") {
             const std::string& name = expr.get("name").as_string();
@@ -828,8 +828,8 @@ class BytecodeVM {
             for (size_t j : ctx.loops.back().break_jumps) ctx.func.code[j].a = end_pc;
             for (size_t j : ctx.loops.back().continue_jumps) ctx.func.code[j].a = cont_pc;
             ctx.loops.pop_back();
-            ctx.emit(OpCode::LOAD_CONST, add_const(VMVal::make_bool(true)));
-            return "Bool";
+            ctx.emit(OpCode::LOAD_CONST, add_const(VMVal::make_void()));
+            return "Void";
         }
         if (op == "for" || op == "forr") {
             const std::string& vname = expr.get("var").as_string();
@@ -1006,7 +1006,7 @@ class BytecodeVM {
             compile_expr(expr.get("val"), ctx);
             if (at == "IntArr") ctx.emit(OpCode::ARR_SET);
             else ctx.emit(OpCode::BUILTIN, static_cast<uint32_t>(BuiltinId::VEC_SET), 3);
-            return "Bool";
+            return "Void";
         }
         if (op == "arr_len") { compile_expr(expr.get("arg"), ctx); ctx.emit(OpCode::ARR_LEN); return "Int"; }
         if (op == "vec_new") {
@@ -1520,7 +1520,7 @@ class BytecodeVM {
                 retain(arg(2));
                 release(slot.val[static_cast<size_t>(idx)]);
                 slot.val[static_cast<size_t>(idx)] = arg(2);
-                pop_ret(VMVal::make_bool(true));
+                pop_ret(VMVal::make_void());
                 break;
             }
             case BuiltinId::VEC_LEN: {
@@ -2250,7 +2250,7 @@ class BytecodeVM {
                     if (idx < 0 || static_cast<size_t>(idx) >= arr.size()) throw RuntimeError("Array index out of bounds");
                     arr[static_cast<size_t>(idx)] = val;
                     release(av); sp -= 2;
-                    stack_[sp - 1] = VMVal::make_bool(true);
+                    stack_[sp - 1] = VMVal::make_void();
                     break;
                 }
                 case OpCode::ARR_LEN: {
