@@ -46,3 +46,10 @@
 | `cpp/` | C++17 リファレンス実装（`ast.hpp`, `parser.hpp`, `typecheck.hpp`, `vm.hpp`, `codegen.hpp`, `ailang.cpp`） |
 | `compare_tokens.py` | フォーマット別のバイト数・行数・概算トークン数計測スクリプト |
 | `examples/` | 検証・ベンチマーク用サンプルコード群 |
+
+## 4. コミット時の AI エージェント表記ルール
+
+AI エージェントが git コミットを作成する際は、GitHub Insights でコミット比率を可視化するため、コミットメッセージ末尾に以下の `Co-Authored-By` トレーラーを必ず付与する（いずれも GitHub 上の `type: User` アカウント）。
+
+- **Gemini (Antigravity)**: `Co-Authored-By: Gemini <200291788+gemini-code-assist@users.noreply.github.com>`
+- **Claude**: `Co-Authored-By: Claude <noreply@anthropic.com>`（`Claude Opus 5.5 <noreply@anthropic.com>` 等のモデル名付きも可）

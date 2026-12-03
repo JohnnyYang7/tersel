@@ -46,3 +46,10 @@ Before adding any syntax, opcode, or built-in:
 | `cpp/` | C++17 reference implementation (`ast.hpp`, `parser.hpp`, `typecheck.hpp`, `vm.hpp`, `codegen.hpp`, `ailang.cpp`) |
 | `compare_tokens.py` | Byte, line, and approximate LLM token counter |
 | `examples/` | Sample programs and benchmarks |
+
+## 4. Commit Attribution (AI Agents)
+
+When an AI agent creates a git commit, append the corresponding `Co-Authored-By` trailer at the end of the commit message so commit ratios are visible on GitHub Insights (both use `type: User` GitHub accounts):
+
+- **Gemini (Antigravity)**: `Co-Authored-By: Gemini <200291788+gemini-code-assist@users.noreply.github.com>`
+- **Claude**: `Co-Authored-By: Claude <noreply@anthropic.com>` (or model-qualified name such as `Claude Opus 5.5 <noreply@anthropic.com>`)
