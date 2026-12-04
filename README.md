@@ -70,6 +70,10 @@ Even **including** static types, `pre`/`post` contracts, effect declarations, an
 
 ## Quick Start
 
+### Download a Prebuilt Binary
+
+[GitHub Releases](https://github.com/JohnnyYang7/tersel/releases) has archives for Linux (x64, arm64), macOS (arm64, x64) and Windows (x64, arm64), built and tested by GitHub Actions, with `SHA256SUMS.txt`. Unpack one and run `tersel --help`. Windows may show a SmartScreen warning for the unsigned binary: choose "More info" → "Run anyway". Changes per version: [CHANGELOG.md](CHANGELOG.md).
+
 ### Build from Source (Zero External Dependencies)
 
 Requires any C++17 compiler (`g++`, `clang++`, or MSVC).

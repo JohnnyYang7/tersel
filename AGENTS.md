@@ -37,6 +37,7 @@ Before adding any syntax, opcode, or built-in:
 | Path | Role |
 |---|---|
 | [README.md](README.md) | Project overview, benchmarks, quick start ([日本語](Document/jp/README_jp.md)) |
+| [CHANGELOG.md](CHANGELOG.md) | Changes per version ([日本語](Document/jp/CHANGELOG_jp.md)) |
 | [SPEC.md](SPEC.md) | Tersel v0.4–v0.7 language specification ([日本語](Document/jp/SPEC_jp.md)) |
 | [Document/01_primes_1000.md](Document/01_primes_1000.md) | Report #1: S-expr & C++ AOT baseline ([日本語](Document/jp/01_primes_1000_jp.md)) |
 | [Document/02_pi_10000.md](Document/02_pi_10000.md) | Report #2: `BytecodeVM` & deterministic RC ([日本語](Document/jp/02_pi_10000_jp.md)) |

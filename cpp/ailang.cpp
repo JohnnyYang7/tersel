@@ -123,6 +123,7 @@ void require_cxx(const std::string& cxx_q, bool from_env) {
       << (from_env ? " (from TERSEL_CXX)" : "") << " was not found or could not run.\n"
       << "  Windows: install MinGW-w64 g++ (e.g. WinLibs or MSYS2) and add its bin folder to PATH\n"
       << "  Linux:   sudo apt install g++   (or your distribution's equivalent)\n"
+      << "  macOS:   xcode-select --install   (provides clang++, also invoked as g++)\n"
       << "  Or set TERSEL_CXX to the compiler to use (e.g. clang++, or a full path to g++).\n"
       << "  The VM commands (check/test/run/fmt) work without a C++ compiler.";
     throw std::runtime_error(m.str());
@@ -249,7 +250,13 @@ int main(int argc, char** argv) {
                                              " (see compiler output above)");
                 src_args.push_back("\"" + obj + "\"");
             }
-            std::string build_cmd = cxx + " -O2 -std=c++17 -static" + specs_flag + " \"" + gen_cpp + "\"";
+            // macOS has no static libc (crt0.o), so AOT binaries link dynamically there.
+#ifdef __APPLE__
+            const std::string static_flag = "";
+#else
+            const std::string static_flag = " -static";
+#endif
+            std::string build_cmd = cxx + " -O2 -std=c++17" + static_flag + specs_flag + " \"" + gen_cpp + "\"";
             for (const auto& a : src_args) build_cmd += " " + a;
             build_cmd += " -o \"" + out_bin + "\"";
             for (const auto& a : lib_args) build_cmd += " " + a;

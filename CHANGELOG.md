@@ -1,0 +1,86 @@
+# Changelog
+
+English | [日本語](Document/jp/CHANGELOG_jp.md)
+
+All notable changes to Tersel are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+Versions before 1.0 may change the language between minor versions. Full details of each language feature are in [SPEC.md](SPEC.md).
+
+Prebuilt binaries are attached to [GitHub Releases](https://github.com/JohnnyYang7/tersel/releases) from v0.7.3 on.
+
+## [0.7.3] - 2026-12-04
+
+### Added
+- `+` and `*` accept 2 or more operands: `(+ a b c)`, `(* a b c d)`. They fold left-associatively (`(+ (+ a b) c)`), so `f64` rounding matches the nested binary form. `-` and `/` stay binary.
+- Bracket diagnostics point at the likely mistake. An unclosed `(` reports its line and leading tokens and, from indentation, the innermost list that is probably missing its `)`:
+  `unclosed '(' opened at line 4: (val b ... (probably missing ')' before line 5)`.
+  If the module closes early, the error names the `)` that closed it.
+- Prebuilt binaries for Linux (x64, arm64), macOS (arm64, x64) and Windows (x64, arm64), built and tested by GitHub Actions on every `v*` tag, with `SHA256SUMS.txt`.
+- `tools/fmt_roundtrip.sh` and a CI gate: for every example, `fmt` output passes `check`, `fmt` is idempotent, and `test` / `run` output is unchanged.
+
+### Fixed
+- `tersel fmt` no longer drops code. `match`, `write_text` / `write_bytes`, `set_*`, `map_has` / `map_del`, `re_*`, `pack` / `unpack`, struct / enum / tuple constructors, `call_t` and top-level `use` / `type` / `struct` / `enum` / `prop` / `type_params` were missing, so `fmt` broke `test_v05_phase2`, `test_v06_phase3` and `test_v07_mut`. Unknown AST nodes now make `fmt` fail instead of printing `(op)`.
+- `tersel fmt` formats the file as written. It used to format the program after `use` resolution and monomorphization, which copied imported functions into the file and replaced generics with their instances (`Pair__Int__Str`).
+- `tersel build` on macOS: AOT binaries link dynamically there (macOS has no static C runtime). The missing-compiler message now covers macOS.
+- `examples/pi_10000.compact.ail` failed `check` since v0.7.2 (`if` branches Void vs Bool).
+
+## [0.7.2] - 2026-12-03
+
+Driven by repairbench (LLM code generation + repair loop, Python vs Tersel, 11 tasks, n=55 per cell): output tokens -29% (Claude Haiku) / -39% (Claude Sonnet), first-try passes 33 → 46 / 31 → 54 of 55.
+
+### Added
+- `and` / `or` accept 2 or more operands.
+- SPEC: built-in signature tables and common pitfalls (section 9).
+
+### Changed
+- `put`, `=` and `while` return `void` like other statements, so statement forms can be mixed in `if` branches.
+
+### Fixed
+- `fmt` keeps the element type and items of `vec_lit` / `arr_fixed`.
+- AOT embedded tests compare containers by value instead of by pointer identity.
+
+## [0.7.1] - 2026-12-03
+
+### Added
+- `tersel --version` (`tersel 0.7.1 (commit)`) and `tersel --help`. Running with no arguments prints usage to stderr and exits non-zero.
+- `tersel build` checks for the C++ compiler first (`g++`, or `TERSEL_CXX`) and stops with install guidance. VM commands never need a compiler.
+
+## [0.7.0] - 2026-12-02
+
+### Added
+- Strict `!(mut)` effect: in-place container mutation (`put`, `vec_push`, `map_put`, `sort`, ...) needs `!(mut)` unless the target is a fresh local container.
+- Minimal C ABI FFI, AOT-only: `(extern name ((arg Type)...) Ret)` with the `ffi` effect, and `(link "file.c" | "lib" | "-lfoo")` plus `tersel build --link / -l / -L`. Running a module with `extern` on the VM fails with an AOT-only message.
+
+## [0.6.0] - 2026-11-30
+
+### Added
+- Monomorphized generics: `type_params` on functions and structs, `call_t`.
+- Stream fusion pipelines: `(|> src (filter ...) (map ...) (take n) (sum | count | fold | any | all | collect | each))`, fused into one loop at compile time.
+- Text, regex and binary primitives: `scan_lines`, `fields`, `split`, `join`, `trim`, `re_match`, `re_find`, `re_sub`, `bytes_*`, `pack`, `unpack`, `hash`, `sort`.
+- Filesystem I/O with the `!(fs)` effect (`read_text`, `write_text`, `read_bytes`, `write_bytes`, `file_exists`) and modules with `(use "module.ail")`.
+
+## [0.5.0] - 2026-11-30
+
+Released together with 0.6.0 (same commit, no separate tag).
+
+### Added
+- Fixed-width numeric types (`i8` … `u64`, `f32`, `f64`) and `(as Type expr)`.
+- Wrapping and bit/math operations: `+%`, `-%`, `*%`, `divmod`, `popcnt`, `clz`, `clamp`, `sin`, `cos`, `exp`, `log`, `floor`, `ceil`, `round`, ...
+- Containers: `Vec`, `Arr`, `Slice`, `strv`, `Map`, `Set`; `type` aliases, `struct` (`make`, `.`, `with`), `enum`, `Tuple`.
+- `Opt` / `Res`, `?`, exhaustive `match` with guards, `defer`, `prop` property tests, `tersel patch`.
+
+## [0.4.0] - 2026-11-30
+
+First public release.
+
+### Added
+- Canonical compact S-expression syntax (`mod`, `fn`, `do`, `val`, `var`, `when`, `guard`, `cond`, `for`, `forr`, compound assignment), pure-by-default functions with `!(eff)` effects, `pre` / `post` contracts and embedded `test` cases.
+- Bytecode VM with a 16-byte `VMVal` and deterministic reference counting (`leaked=0`), and a C++17 AOT compiler (`tersel build`).
+- `StrBuf` / `fmt`, `tersel fmt`.
+
+[0.7.3]: https://github.com/JohnnyYang7/tersel/compare/v0.7.2...v0.7.3
+[0.7.2]: https://github.com/JohnnyYang7/tersel/compare/v0.7.1...v0.7.2
+[0.7.1]: https://github.com/JohnnyYang7/tersel/compare/v0.7.0...v0.7.1
+[0.7.0]: https://github.com/JohnnyYang7/tersel/compare/v0.6.0...v0.7.0
+[0.6.0]: https://github.com/JohnnyYang7/tersel/compare/v0.4.0...v0.6.0
+[0.5.0]: https://github.com/JohnnyYang7/tersel/compare/v0.4.0...v0.6.0
+[0.4.0]: https://github.com/JohnnyYang7/tersel/releases/tag/v0.4.0

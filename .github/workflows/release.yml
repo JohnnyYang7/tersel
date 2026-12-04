@@ -1,0 +1,131 @@
+name: Release
+
+# Push a tag such as v0.7.3 to build, test and publish prebuilt binaries:
+#   git tag v0.7.3 && git push origin v0.7.3
+# The release notes are the matching section of CHANGELOG.md.
+# Running it by hand (workflow_dispatch) is a dry run on the chosen branch:
+# it builds, tests and uploads the archives as workflow artifacts, but publishes nothing.
+on:
+  push:
+    tags: [ 'v*' ]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Version label the binaries must report, e.g. v0.7.3 (dry run, nothing is published)
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: build (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: linux-x64,     os: ubuntu-latest,    shell: bash,          cxx: g++,     static: '-static', exe: tersel }
+          - { target: linux-arm64,   os: ubuntu-24.04-arm, shell: bash,          cxx: g++,     static: '-static', exe: tersel }
+          - { target: macos-arm64,   os: macos-latest,     shell: bash,          cxx: clang++, static: '',        exe: tersel }
+          - { target: macos-x64,     os: macos-15-intel,   shell: bash,          cxx: clang++, static: '',        exe: tersel }
+          - { target: windows-x64,   os: windows-latest,   shell: 'msys2 {0}',   cxx: g++,     static: '-static', exe: tersel.exe, msystem: UCRT64,     pkg: mingw-w64-ucrt-x86_64-gcc }
+          - { target: windows-arm64, os: windows-11-arm,   shell: 'msys2 {0}',   cxx: clang++, static: '-static', exe: tersel.exe, msystem: CLANGARM64, pkg: mingw-w64-clang-aarch64-clang }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: ${{ matrix.shell }}
+    env:
+      TAG: ${{ github.event.inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up MSYS2 toolchain
+        if: matrix.msystem
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: ${{ matrix.msystem }}
+          update: true
+          path-type: inherit
+          install: ${{ matrix.pkg }} zip
+      - name: Build Tersel CLI
+        run: |
+          mkdir -p dist
+          ${{ matrix.cxx }} -O2 -std=c++17 -Wall -Wextra ${{ matrix.static }} \
+            -DTERSEL_GIT_REV="\"$(git rev-parse --short HEAD)\"" cpp/ailang.cpp -o dist/${{ matrix.exe }}
+      - name: Check Windows binary has no MinGW DLL dependencies
+        if: matrix.msystem
+        run: |
+          objdump -p dist/tersel.exe | grep "DLL Name" | tee dlls.txt
+          if grep -Eiv "DLL Name: (KERNEL32|msvcrt|ucrtbase|api-ms-win-[a-z0-9-]+|ADVAPI32|USER32|SHELL32|WS2_32|bcrypt|ntdll)\.dll" dlls.txt; then
+            echo "unexpected DLL dependency (binary must be self-contained)"; exit 1
+          fi
+      - name: Release smoke test (version, VM, fmt, AOT, no-compiler guidance)
+        env:
+          # AOT uses the platform compiler; on Windows arm64 that is clang++
+          TERSEL_CXX: ${{ matrix.cxx == 'clang++' && 'clang++' || '' }}
+        run: bash tools/release_check.sh dist/${{ matrix.exe }} "$TAG"
+      - name: Package
+        run: |
+          name="tersel-${TAG}-${{ matrix.target }}"
+          mkdir -p "pkg/$name"
+          cp dist/${{ matrix.exe }} README.md LICENSE CHANGELOG.md "pkg/$name/"
+          mkdir -p "pkg/$name/examples"
+          cp examples/*.ail examples/*.ail.json examples/*.c examples/*.py "pkg/$name/examples/"
+          cd pkg
+          if [ "${{ matrix.exe }}" = "tersel.exe" ]; then
+            zip -qr "../$name.zip" "$name"
+          else
+            tar -czf "../$name.tar.gz" "$name"
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tersel-${{ matrix.target }}
+          path: |
+            tersel-*.zip
+            tersel-*.tar.gz
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: assets
+          merge-multiple: true
+      - name: Checksums
+        run: |
+          cd assets
+          sha256sum tersel-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: Release notes from CHANGELOG.md
+        run: |
+          ver="${TAG#v}"
+          awk -v v="$ver" '
+            /^## \[/ { if (on) exit; if (index($0, "## [" v "]") == 1) { on = 1; next } }
+            on { print }
+          ' CHANGELOG.md > notes.md
+          if [ ! -s notes.md ]; then echo "CHANGELOG.md has no section for $ver"; exit 1; fi
+          cat >> notes.md <<'EOF'
+
+          ---
+          **Downloads**: pick the archive for your OS and CPU, unpack it, and run `tersel --help`.
+          `check` / `test` / `run` / `fmt` need nothing else; `tersel build` (AOT) needs a C++17 compiler
+          (g++ / clang++; on Windows MinGW-w64 g++). Verify downloads with `SHA256SUMS.txt`.
+          Windows may show a SmartScreen warning for this unsigned binary: choose "More info" → "Run anyway".
+          EOF
+          cat notes.md
+      - name: Publish GitHub Release
+        run: |
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" assets/* --clobber
+            gh release edit "$TAG" --notes-file notes.md
+          else
+            gh release create "$TAG" assets/* --title "Tersel $TAG" --notes-file notes.md --prerelease --verify-tag
+          fi

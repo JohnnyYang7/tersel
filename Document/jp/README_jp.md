@@ -70,6 +70,10 @@ Tersel（*Terse* + *Expression Language* に由来、初期試作名 AILang）�
 
 ## クイックスタート
 
+### ビルド済みバイナリのダウンロード
+
+[GitHub Releases](https://github.com/JohnnyYang7/tersel/releases) に、Linux（x64、arm64）、macOS（arm64、x64）、Windows（x64、arm64）向けのアーカイブがあります。GitHub Actions でビルドとテストを行ったもので、`SHA256SUMS.txt` も付いています。展開して `tersel --help` を実行してください。Windows では署名のない exe に SmartScreen の警告が出ることがあります。「詳細情報」→「実行」で開けます。版ごとの変更点は [CHANGELOG_jp.md](CHANGELOG_jp.md) にあります。
+
 ### ソースからのビルド（外部依存ゼロ）
 
 C++17 対応コンパイラ（`g++`, `clang++`, MSVC）のみでビルドできます。
