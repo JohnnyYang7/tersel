@@ -43,10 +43,14 @@ for f in "${FILES[@]}"; do
   if ! "$TERSEL" check "$a" > "$WORK/err" 2>&1; then
     echo "FAIL  $b: formatted source does not pass check: $(head -c 300 "$WORK/err")"; fail=1; continue
   fi
-  "$TERSEL" fmt "$a" > "$WORK/$b.2" 2> /dev/null
-  if ! cmp -s "$a" "$WORK/$b.2"; then
+  a2="$(dirname "$f")/.fmtrt2_$b"
+  CLEAN+=("$a2")
+  if ! "$TERSEL" fmt "$a" > "$a2" 2> "$WORK/err"; then
+    echo "FAIL  $b: fmt of the formatted source failed: $(head -c 300 "$WORK/err")"; fail=1; continue
+  fi
+  if ! cmp -s "$a" "$a2"; then
     echo "FAIL  $b: fmt is not idempotent"
-    diff "$a" "$WORK/$b.2" | head -20
+    diff "$a" "$a2" | head -20
     fail=1; continue
   fi
 
