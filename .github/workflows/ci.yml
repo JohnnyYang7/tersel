@@ -39,12 +39,29 @@ jobs:
         run: |
           ./tersel run examples/math_and_text.ail.json
           ./tersel run examples/primes_1000.compact.ail
+          ./tersel run examples/pi_10000.compact.ail
           ./tersel run examples/pi_10000_v04.ail
           ./tersel run examples/test_v04_features.ail
           ./tersel run examples/test_v05_phase2.ail
           ./tersel run examples/test_v06_phase3.ail
           ./tersel run examples/test_v07_mut.ail
           ./tersel run examples/test_v072_stmt_void.ail
+          ./tersel run examples/test_v073_variadic.ail
+      - name: Verify fmt round-trip (v0.7.3)
+        # fmt output must pass check, be idempotent, and keep test/run output identical
+        run: bash tools/fmt_roundtrip.sh ./tersel
+      - name: Verify bracket diagnostics (v0.7.3)
+        run: |
+          set -e
+          if ./tersel check examples/test_v073_unclosed_reject.ail 2> unclosed_err.txt; then
+            echo "expected check failure for test_v073_unclosed_reject.ail"; exit 1
+          fi
+          grep -qF "unclosed '(' opened at line 2:" unclosed_err.txt
+          grep -qF "(probably missing ')' before line 4)" unclosed_err.txt
+          if ./tersel check examples/test_v073_extra_paren_reject.ail 2> extra_err.txt; then
+            echo "expected check failure for test_v073_extra_paren_reject.ail"; exit 1
+          fi
+          grep -qF "unexpected ')' at line 5" extra_err.txt
       - name: Verify v0.7 effect checks (mut / ffi)
         run: |
           set -e
@@ -78,3 +95,5 @@ jobs:
           ./test_v07_ffi_bin
           ./tersel build examples/test_v072_stmt_void.ail test_v072_bin
           ./test_v072_bin
+          ./tersel build examples/test_v073_variadic.ail test_v073_bin
+          ./test_v073_bin

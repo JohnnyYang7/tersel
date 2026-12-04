@@ -27,7 +27,7 @@
                               (seq
                                 (arr_set r i (% d b))
                                 (set d (/ d b))
-                                (if (> i 1) (set d (* d (- i 1))) true)
+                                (when (> i 1) (set d (* d (- i 1))))
                                 (set i (- i 1))))))
                         (set out (str_concat out (pad4 (+ e (/ d 10000)))))
                         (set e (% d 10000))

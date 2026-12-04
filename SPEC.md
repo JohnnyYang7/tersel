@@ -121,6 +121,13 @@ tersel fmt   <file>
 - **Variadic `and` / `or`**: `(and a b c ...)` and `(or a b c ...)` accept 2 or more boolean arguments (expanded right-associatively by the parser and formatted flat by `tersel fmt`).
 - **`put`, `=`, `while` return `void`**: `(put arr idx val)`, `(= name expr)`, and `(while cond ...)` all return `void` (matching `+=`, `for`, `when`, `vec_push`, `map_put`, `set_add`), so any statement form can be freely mixed in `if` branches.
 
+### v0.7.3 Additions
+- **Variadic `+` and `*`**: `(+ a b c ...)` and `(* a b c ...)` accept 2 or more arguments, folded left-associatively (`(+ (+ a b) c)`) to preserve binary `f64` rounding, and formatted flat by `tersel fmt`. (`-` and `/` remain binary.)
+- **Complete `tersel fmt` Roundtrip**: `format_expr()` and `format_canonical_module()` cover all AST ops and top-level declarations (`use`, `type`, `struct`, `enum`, `prop`, `type_params`). Unknown AST ops fail fast with an error instead of emitting truncated output.
+- **Bracket Diagnostics**: Unclosed `(` / `!(` and unexpected `)` report the line number and leading tokens (e.g., `unclosed '(' opened at line 12: (fn dijkstra ...`).
+  When a new form starts at or left of the indentation of a still-open list, the innermost such list is reported as the likely culprit: `unclosed '(' opened at line 4: (val b ... (probably missing ')' before line 5)`. If the module closes early, the error names the `)` that closed it (`the module was closed by ')' at line 5; extra ')' there?`).
+- **`tersel fmt` formats the file as written**: imported modules (`use`) are not inlined and generic declarations keep their `type_params` (the resolved, monomorphized program is still type-checked first).
+
 ## 9. Built-in Signatures & Quick Reference
 
 ### Common Pitfalls

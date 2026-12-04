@@ -1,4 +1,4 @@
-// Tersel (formerly AILang) v0.4-v0.7.2: CLI Entrypoint (check, test, run, build, fmt, patch, --version, --help)
+// Tersel (formerly AILang) v0.4-v0.7.3: CLI Entrypoint (check, test, run, build, fmt, patch, --version, --help)
 // Compatible with both g++ (MinGW-w64 / Linux) and MSVC (Visual Studio).
 
 #include "ast.hpp"
@@ -193,7 +193,11 @@ int main(int argc, char** argv) {
         ailang::TypeChecker(prog).validate();
 
         if (cmd == "fmt") {
-            std::cout << ailang::format_canonical_module(prog);
+            // Format the module as written (before `use` resolution and
+            // monomorphization), so imported definitions are not inlined and
+            // generic declarations keep their type parameters. The resolved
+            // program above is still type-checked first.
+            std::cout << ailang::format_canonical_module(ailang::parse_module_raw(path, src));
             return 0;
         }
 

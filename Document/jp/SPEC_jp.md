@@ -121,6 +121,13 @@ tersel fmt   <file>
 - **`and` / `or` の可変長化**: `(and a b c ...)` および `(or a b c ...)` が 2 個以上の `bool` 引数を受理（パーサが右結合に展開し、`tersel fmt` はフラットな形に正規化）。
 - **`put`, `=`, `while` の戻り値を `void` に統一**: `(put arr idx val)`、`(= name expr)`、`(while cond ...)` はすべて `void` を返す（`+=`・`for`・`when`・`vec_push`・`map_put`・`set_add` 等と統一され、`if` の両枝に自由に混在可能）。
 
+### v0.7.3 の追加機能
+- **`+` / `*` の可変長化**: `(+ a b c ...)` と `(* a b c ...)` が 2 引数以上を受理（`f64` の丸めを既存の 2 引数入れ子と一致させるため左結合 `(+ (+ a b) c)` に展開し、`tersel fmt` ではフラットに出力）。`-` と `/` は 2 引数のみ。
+- **`tersel fmt` の完全往復対応**: `format_expr()` と `format_canonical_module()` が全 AST op および全トップレベル宣言（`use`, `type`, `struct`, `enum`, `prop`, `type_params`）を網羅。未知の op は黙殺せずエラー終了する。
+- **括弧診断の強化**: 閉じ忘れ `(` / `!(` や余分な `)` に対し、対応する開き括弧の行番号と先頭トークン（例: `unclosed '(' opened at line 12: (fn dijkstra ...`）を出力する。
+  まだ閉じていないリストの行インデント以下から新しい式が始まった場合は、その一番内側のリストを閉じ忘れの候補として示す（`unclosed '(' opened at line 4: (val b ... (probably missing ')' before line 5)`）。モジュールが途中で閉じた場合は、閉じた `)` の行を示す（`the module was closed by ')' at line 5; extra ')' there?`）。
+- **`tersel fmt` は書かれたままのファイルを整形**: `use` した先の定義を取り込まず、ジェネリクスの `type_params` も保つ（型検査は従来どおり `use` 解決・単相化の後に行う）。
+
 ## 9. 組み込み関数シグネチャ・クイックリファレンス
 
 ### よくある落とし穴

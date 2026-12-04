@@ -115,6 +115,16 @@ class SExprParser {
     const std::string& src_;
     size_t pos_ = 0;
 
+    struct OpenFrame {
+        size_t open_pos;
+        size_t line_indent;
+        bool is_eff;
+        size_t suspect_before_line = 0;
+    };
+    std::vector<OpenFrame> open_stack_;
+    bool has_closed_suspect_ = false;
+    OpenFrame closed_suspect_{0, 0, false, 0};
+
     void skip_ws() {
         while (pos_ < src_.size()) {
             char c = src_[pos_];
@@ -128,29 +138,143 @@ class SExprParser {
         }
     }
 
+    size_t line_at(size_t p) const {
+        size_t line = 1;
+        for (size_t i = 0; i < p && i < src_.size(); ++i) {
+            if (src_[i] == '\n') ++line;
+        }
+        return line;
+    }
+
+    std::string snippet_at(size_t p, size_t max_len = 40) const {
+        std::string out;
+        bool prev_ws = false;
+        for (size_t i = p; i < src_.size(); ++i) {
+            char c = src_[i];
+            if (c == ';') {
+                while (i < src_.size() && src_[i] != '\n') ++i;
+                c = ' ';
+            }
+            if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
+                if (!out.empty() && !prev_ws) {
+                    out += ' ';
+                    prev_ws = true;
+                }
+            } else {
+                out += c;
+                prev_ws = false;
+            }
+            if (out.size() >= max_len) {
+                out += " ...";
+                break;
+            }
+        }
+        return out;
+    }
+
+    size_t line_indent_at(size_t p) const {
+        size_t line_start = p;
+        while (line_start > 0 && src_[line_start - 1] != '\n') --line_start;
+        size_t indent = 0;
+        while (line_start + indent < src_.size() &&
+               (src_[line_start + indent] == ' ' || src_[line_start + indent] == '\t')) {
+            ++indent;
+        }
+        return indent;
+    }
+
+    bool is_first_non_ws_on_line(size_t p) const {
+        size_t i = p;
+        while (i > 0 && src_[i - 1] != '\n') {
+            --i;
+            if (src_[i] != ' ' && src_[i] != '\t') return false;
+        }
+        return true;
+    }
+
+    void note_open_indent(size_t p) {
+        if (!is_first_non_ws_on_line(p)) return;
+        size_t cur_indent = line_indent_at(p);
+        size_t cur_line = line_at(p);
+        // Check unclosed frames inside top-level (skip index 0, i.e., outer (mod ...))
+        for (size_t i = open_stack_.size(); i-- > 1;) {
+            if (cur_indent <= open_stack_[i].line_indent && open_stack_[i].suspect_before_line == 0) {
+                open_stack_[i].suspect_before_line = cur_line;
+                break;
+            }
+        }
+    }
+
+    [[noreturn]] void throw_unclosed(const OpenFrame& fallback) const {
+        const OpenFrame* chosen = &fallback;
+        for (size_t i = open_stack_.size(); i-- > 1;) {
+            if (open_stack_[i].suspect_before_line != 0) {
+                chosen = &open_stack_[i];
+                break;
+            }
+        }
+        if (chosen->suspect_before_line == 0 && has_closed_suspect_) {
+            chosen = &closed_suspect_;
+        }
+        std::string delim = chosen->is_eff ? "!(" : "(";
+        std::string msg = "unclosed '" + delim + "' opened at line " +
+            std::to_string(line_at(chosen->open_pos)) + ": " + snippet_at(chosen->open_pos);
+        if (chosen->suspect_before_line != 0) {
+            msg += " (probably missing ')' before line " + std::to_string(chosen->suspect_before_line) + ")";
+        }
+        throw ValidationError(msg);
+    }
+
     SExpr parse_node() {
         skip_ws();
         if (pos_ >= src_.size()) throw ValidationError("Unexpected EOF in S-expr");
         char c = src_[pos_];
+        if (c == ')') {
+            throw ValidationError("unexpected ')' at line " + std::to_string(line_at(pos_)));
+        }
         // Support !(eff1 eff2 ...) shorthand for (eff eff1 eff2 ...)
         if (c == '!' && pos_ + 1 < src_.size() && src_[pos_ + 1] == '(') {
+            note_open_indent(pos_);
+            OpenFrame frame{pos_, line_indent_at(pos_), true, 0};
+            open_stack_.push_back(frame);
             pos_ += 2;
             SExpr list{SExpr::Kind::List, "", 0, 0.0, false, {}};
             list.items.push_back(SExpr{SExpr::Kind::Symbol, "eff", 0, 0.0, false, {}});
             while (true) {
                 skip_ws();
-                if (pos_ >= src_.size()) throw ValidationError("Unterminated '!(' in S-expr");
-                if (src_[pos_] == ')') { ++pos_; return list; }
+                if (pos_ >= src_.size()) throw_unclosed(open_stack_.back());
+                if (src_[pos_] == ')') {
+                    OpenFrame closed = open_stack_.back();
+                    open_stack_.pop_back();
+                    if (closed.suspect_before_line != 0 && !has_closed_suspect_) {
+                        has_closed_suspect_ = true;
+                        closed_suspect_ = closed;
+                    }
+                    ++pos_;
+                    return list;
+                }
                 list.items.push_back(parse_node());
             }
         }
         if (c == '(') {
+            note_open_indent(pos_);
+            OpenFrame frame{pos_, line_indent_at(pos_), false, 0};
+            open_stack_.push_back(frame);
             ++pos_;
             SExpr list{SExpr::Kind::List, "", 0, 0.0, false, {}};
             while (true) {
                 skip_ws();
-                if (pos_ >= src_.size()) throw ValidationError("Unterminated '(' in S-expr");
-                if (src_[pos_] == ')') { ++pos_; return list; }
+                if (pos_ >= src_.size()) throw_unclosed(open_stack_.back());
+                if (src_[pos_] == ')') {
+                    OpenFrame closed = open_stack_.back();
+                    open_stack_.pop_back();
+                    if (closed.suspect_before_line != 0 && !has_closed_suspect_) {
+                        has_closed_suspect_ = true;
+                        closed_suspect_ = closed;
+                    }
+                    ++pos_;
+                    return list;
+                }
                 list.items.push_back(parse_node());
             }
         }
@@ -635,6 +759,19 @@ class SExprParser {
             }
             return acc;
         }
+        if (op == "add" || op == "mul") {
+            if (node.items.size() < 3)
+                throw ValidationError("Variadic op '" + node.items[0].text + "' requires at least 2 args");
+            JsonValue acc = sexpr_to_expr(node.items[1]);
+            for (size_t i = 2; i < node.items.size(); ++i) {
+                JsonObject pair;
+                pair["op"] = JsonValue(op);
+                pair["left"] = std::move(acc);
+                pair["right"] = sexpr_to_expr(node.items[i]);
+                acc = JsonValue(std::move(pair));
+            }
+            return acc;
+        }
         if (bin_ops.count(op)) {
             if (node.items.size() != 3) throw ValidationError("Binary op '" + op + "' requires 2 args");
             obj["op"] = JsonValue(op);
@@ -1105,6 +1242,19 @@ public:
 
     JsonValue parse_module() {
         SExpr root = parse_node();
+        const size_t root_close = pos_ > 0 ? pos_ - 1 : 0;
+        skip_ws();
+        if (pos_ < src_.size()) {
+            if (src_[pos_] == ')') {
+                throw ValidationError("unexpected ')' at line " + std::to_string(line_at(pos_)));
+            }
+            // The module list closed before the end of the file: usually an
+            // extra ')' earlier on. Point at the ')' that closed the module.
+            throw ValidationError("unexpected trailing token at line " +
+                std::to_string(line_at(pos_)) + ": " + snippet_at(pos_) +
+                " (the module was closed by ')' at line " + std::to_string(line_at(root_close)) +
+                "; extra ')' there?)");
+        }
         if (root.kind != SExpr::Kind::List || root.items.size() < 2 ||
             (root.items[0].text != "module" && root.items[0].text != "mod"))
             throw ValidationError("Compact AILang file must start with (mod <name> ...) or (module <name> ...)");
@@ -1658,6 +1808,28 @@ inline std::string fmt_op_short(const std::string& op) {
     return op;
 }
 
+inline std::string format_pattern(const JsonValue& pat) {
+    const std::string& kind = pat.get("kind").as_string();
+    if (kind == "_" || kind == "none") return kind;
+    if (kind == "var") return pat.get("name").as_string();
+    if (kind == "lit") {
+        std::string t = canonical_type(pat.get("type").as_string());
+        const auto& v = pat.get("value");
+        if (t == "Int") return std::to_string(v.as_int());
+        if (t == "Bool") return v.as_bool() ? "true" : "false";
+        if (t == "Str") return fmt_escape_str(v.as_string());
+        throw ValidationError("Unknown literal pattern type in format_pattern: " + t);
+    }
+    if (kind == "ctor") {
+        std::string s = "(" + pat.get("name").as_string();
+        if (pat.has("binds") && pat.get("binds").is_array()) {
+            for (const auto& b : pat.get("binds").as_array()) s += " " + b.as_string();
+        }
+        return s + ")";
+    }
+    throw ValidationError("Unknown pattern kind in format_pattern: " + kind);
+}
+
 inline std::string format_expr(const JsonValue& expr, int indent) {
     const std::string& op = expr.get("op").as_string();
     std::string pad(static_cast<size_t>(indent), ' ');
@@ -1704,14 +1876,32 @@ inline std::string format_expr(const JsonValue& expr, int indent) {
     }
     if (op == "seq") {
         std::string s = "(do";
-        for (const auto& st : expr.get("steps").as_array()) s += "\n" + pad + "  " + format_expr(st, indent + 2);
+        std::function<void(const JsonValue&)> emit_step = [&](const JsonValue& st) {
+            if (st.is_object() && st.has("op") && st.get("op").as_string() == "seq") {
+                for (const auto& sub : st.get("steps").as_array()) emit_step(sub);
+            } else {
+                s += "\n" + pad + "  " + format_expr(st, indent + 2);
+            }
+        };
+        for (const auto& st : expr.get("steps").as_array()) emit_step(st);
         return s + ")";
     }
     if (op == "if") {
         return "(if " + format_expr(expr.get("cond"), indent) + " " + format_expr(expr.get("then"), indent) + " " + format_expr(expr.get("else"), indent) + ")";
     }
     if (op == "call") {
-        std::string s = "(" + expr.get("fn").as_string();
+        std::string s;
+        if (expr.has("type_args") && expr.get("type_args").is_array() && !expr.get("type_args").as_array().empty()) {
+            s = "(call_t " + expr.get("fn").as_string() + " (";
+            const auto& targs = expr.get("type_args").as_array();
+            for (size_t i = 0; i < targs.size(); ++i) {
+                if (i > 0) s += " ";
+                s += short_type_name(targs[i].as_string());
+            }
+            s += ")";
+        } else {
+            s = "(" + expr.get("fn").as_string();
+        }
         if (expr.has("args")) {
             for (const auto& a : expr.get("args").as_array()) s += " " + format_expr(a, indent);
         }
@@ -1743,14 +1933,49 @@ inline std::string format_expr(const JsonValue& expr, int indent) {
     if (op == "wsub") return "(-% " + format_expr(expr.get("left"), indent) + " " + format_expr(expr.get("right"), indent) + ")";
     if (op == "wmul") return "(*% " + format_expr(expr.get("left"), indent) + " " + format_expr(expr.get("right"), indent) + ")";
     if (op == "cast") return "(as " + short_type_name(expr.get("type").as_string()) + " " + format_expr(expr.get("arg"), indent) + ")";
+    if (op == "clamp") return "(clamp " + format_expr(expr.get("val"), indent) + " " + format_expr(expr.get("lo"), indent) + " " + format_expr(expr.get("hi"), indent) + ")";
     if (op == "defer_scope") return "(do (defer " + format_expr(expr.get("defer"), indent) + ") " + format_expr(expr.get("body"), indent) + ")";
     if (op == "try_unwrap") return "(? " + format_expr(expr.get("arg"), indent) + ")";
     if (op == "opt_some") return "(some " + format_expr(expr.get("arg"), indent) + ")";
     if (op == "opt_none") return "(none " + short_type_name(expr.get("elem_type").as_string()) + ")";
     if (op == "res_ok") return "(ok " + format_expr(expr.get("arg"), indent) + ")";
     if (op == "res_err") return "(err " + format_expr(expr.get("arg"), indent) + ")";
+    if (op == "struct_new") {
+        std::string s = "(make " + short_type_name(expr.get("type").as_string());
+        if (expr.has("args")) {
+            for (const auto& a : expr.get("args").as_array()) s += " " + format_expr(a, indent);
+        }
+        return s + ")";
+    }
+    if (op == "enum_new") {
+        std::string s = "(" + expr.get("enum").as_string() + "::" + expr.get("variant").as_string();
+        if (expr.has("args")) {
+            for (const auto& a : expr.get("args").as_array()) s += " " + format_expr(a, indent);
+        }
+        return s + ")";
+    }
+    if (op == "tup_new") {
+        std::string s = "(tup";
+        for (const auto& it : expr.get("items").as_array()) s += " " + format_expr(it, indent);
+        return s + ")";
+    }
+    if (op == "tup_get") return "(tup_get " + format_expr(expr.get("tup"), indent) + " " + std::to_string(expr.get("idx").as_int()) + ")";
+    if (op == "match") {
+        std::string s = "(match " + format_expr(expr.get("target"), indent);
+        for (const auto& arm : expr.get("arms").as_array()) {
+            s += "\n" + pad + "  (" + format_pattern(arm.get("pat"));
+            if (arm.has("guard")) {
+                s += " (when " + format_expr(arm.get("guard"), indent + 2) + ")";
+            }
+            s += " " + format_expr(arm.get("body"), indent + 2) + ")";
+        }
+        return s + ")";
+    }
     if (op == "field_get") return "(. " + format_expr(expr.get("obj"), indent) + " " + expr.get("field").as_string() + ")";
     if (op == "field_set") return "(with " + format_expr(expr.get("obj"), indent) + " " + expr.get("field").as_string() + " " + format_expr(expr.get("val"), indent) + ")";
+    if (op == "slice_of" || op == "strv") {
+        return "(" + op + " " + format_expr(expr.get("src"), indent) + " " + format_expr(expr.get("start"), indent) + " " + format_expr(expr.get("end"), indent) + ")";
+    }
     if (op == "vec_new") return "(vec_new " + short_type_name(expr.get("elem_type").as_string()) + " " + format_expr(expr.get("size"), indent) + " " + format_expr(expr.get("init"), indent) + ")";
     if (op == "vec_lit" || op == "arr_fixed") {
         std::string s = "(" + op + " " + short_type_name(expr.get("elem_type").as_string());
@@ -1760,9 +1985,33 @@ inline std::string format_expr(const JsonValue& expr, int indent) {
     if (op == "vec_push") return "(vec_push " + format_expr(expr.get("vec"), indent) + " " + format_expr(expr.get("val"), indent) + ")";
     if (op == "vec_pop") return "(vec_pop " + format_expr(expr.get("arg"), indent) + ")";
     if (op == "map_new") return "(map_new " + short_type_name(expr.get("key_type").as_string()) + " " + short_type_name(expr.get("val_type").as_string()) + ")";
-    if (op == "map_get") return "(map_get " + format_expr(expr.get("map"), indent) + " " + format_expr(expr.get("key"), indent) + ")";
+    if (op == "map_get" || op == "map_has" || op == "map_del") return "(" + op + " " + format_expr(expr.get("map"), indent) + " " + format_expr(expr.get("key"), indent) + ")";
     if (op == "map_put") return "(map_put " + format_expr(expr.get("map"), indent) + " " + format_expr(expr.get("key"), indent) + " " + format_expr(expr.get("val"), indent) + ")";
     if (op == "madd") return "(madd " + format_expr(expr.get("map"), indent) + " " + format_expr(expr.get("key"), indent) + " " + format_expr(expr.get("delta"), indent) + ")";
+    if (op == "set_new") return "(set_new " + short_type_name(expr.get("elem_type").as_string()) + ")";
+    if (op == "set_add" || op == "set_has" || op == "set_del") return "(" + op + " " + format_expr(expr.get("set"), indent) + " " + format_expr(expr.get("val"), indent) + ")";
+    if (op == "fields" || op == "split" || op == "join" || op == "re_match" || op == "re_find" ||
+        op == "bytes_get" || op == "write_text" || op == "write_bytes") {
+        return "(" + op + " " + format_expr(expr.get("a"), indent) + " " + format_expr(expr.get("b"), indent) + ")";
+    }
+    if (op == "re_sub" || op == "bytes_set" || op == "pack" || op == "unpack") {
+        return "(" + op + " " + format_expr(expr.get("a"), indent) + " " + format_expr(expr.get("b"), indent) + " " + format_expr(expr.get("c"), indent) + ")";
+    }
+    if (op == "add" || op == "mul") {
+        std::vector<const JsonValue*> args;
+        const JsonValue* cur = &expr;
+        while (cur->is_object() && cur->has("op") && cur->get("op").as_string() == op &&
+               cur->has("left") && cur->has("right")) {
+            args.push_back(&cur->get("right"));
+            cur = &cur->get("left");
+        }
+        args.push_back(cur);
+        std::string s = "(" + fmt_op_short(op);
+        for (size_t i = args.size(); i-- > 0;) {
+            s += " " + format_expr(*args[i], indent);
+        }
+        return s + ")";
+    }
     if (op == "and" || op == "or") {
         std::string s = "(" + op + " " + format_expr(expr.get("left"), indent);
         const JsonValue* cur = &expr.get("right");
@@ -1778,15 +2027,58 @@ inline std::string format_expr(const JsonValue& expr, int indent) {
     if (expr.has("arg")) {
         return "(" + fmt_op_short(op) + " " + format_expr(expr.get("arg"), indent) + ")";
     }
-    return "(" + op + ")";
+    throw ValidationError("Unknown AST op in format_expr: " + op);
 }
 
 inline std::string format_canonical_module(const JsonValue& prog) {
     std::ostringstream out;
     out << "(mod " << prog.get("module").as_string() << "\n";
+    if (prog.has("uses") && prog.get("uses").is_array()) {
+        for (const auto& u : prog.get("uses").as_array()) {
+            out << "  (use " << fmt_escape_str(u.as_string()) << ")\n";
+        }
+    }
     if (prog.has("links") && prog.get("links").is_array()) {
         for (const auto& lk : prog.get("links").as_array()) {
             out << "  (link " << fmt_escape_str(lk.as_string()) << ")\n";
+        }
+    }
+    if (prog.has("types") && prog.get("types").is_object()) {
+        for (const auto& [alias, target] : prog.get("types").as_object()) {
+            out << "  (type " << alias << " " << short_type_name(target.as_string()) << ")\n";
+        }
+    }
+    if (prog.has("structs") && prog.get("structs").is_object()) {
+        for (const auto& [name, sdef] : prog.get("structs").as_object()) {
+            out << "  (struct " << name;
+            if (sdef.has("type_params") && sdef.get("type_params").is_array() && !sdef.get("type_params").as_array().empty()) {
+                out << " (type_params";
+                for (const auto& tp : sdef.get("type_params").as_array()) out << " " << tp.as_string();
+                out << ")";
+            }
+            if (sdef.has("fields") && sdef.get("fields").is_array()) {
+                for (const auto& f : sdef.get("fields").as_array()) {
+                    out << " (" << f.get("name").as_string() << " " << short_type_name(f.get("type").as_string()) << ")";
+                }
+            }
+            out << ")\n";
+        }
+    }
+    if (prog.has("enums") && prog.get("enums").is_object()) {
+        for (const auto& [name, edef] : prog.get("enums").as_object()) {
+            out << "  (enum " << name;
+            if (edef.has("variants") && edef.get("variants").is_array()) {
+                for (const auto& v : edef.get("variants").as_array()) {
+                    out << " (" << v.get("name").as_string();
+                    if (v.has("types") && v.get("types").is_array()) {
+                        for (const auto& vt : v.get("types").as_array()) {
+                            out << " " << short_type_name(vt.as_string());
+                        }
+                    }
+                    out << ")";
+                }
+            }
+            out << ")\n";
         }
     }
     if (prog.has("externs") && prog.get("externs").is_object()) {
@@ -1813,7 +2105,13 @@ inline std::string format_canonical_module(const JsonValue& prog) {
         }
     }
     for (const auto& [name, def] : prog.get("functions").as_object()) {
-        out << "  (fn " << name << " (";
+        out << "  (fn " << name;
+        if (def.has("type_params") && def.get("type_params").is_array() && !def.get("type_params").as_array().empty()) {
+            out << " (type_params";
+            for (const auto& tp : def.get("type_params").as_array()) out << " " << tp.as_string();
+            out << ")";
+        }
+        out << " (";
         if (def.has("params")) {
             const auto& ps = def.get("params").as_array();
             for (size_t i = 0; i < ps.size(); ++i) {
@@ -1851,6 +2149,19 @@ inline std::string format_canonical_module(const JsonValue& prog) {
                 for (const auto& a : tc.get("args").as_array()) out << " " << format_expr(a, 2);
             }
             out << ") " << format_expr(tc.get("expect"), 2) << ")\n";
+        }
+    }
+    if (prog.has("props") && prog.get("props").is_array()) {
+        for (const auto& pr : prog.get("props").as_array()) {
+            out << "  (prop " << pr.get("name").as_string() << " (";
+            if (pr.has("params") && pr.get("params").is_array()) {
+                const auto& ps = pr.get("params").as_array();
+                for (size_t i = 0; i < ps.size(); ++i) {
+                    if (i > 0) out << " ";
+                    out << "(" << ps[i].get("name").as_string() << " " << short_type_name(ps[i].get("type").as_string()) << ")";
+                }
+            }
+            out << ") " << format_expr(pr.get("body"), 2) << ")\n";
         }
     }
     if (prog.has("entry")) {
