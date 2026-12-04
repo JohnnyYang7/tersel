@@ -22,7 +22,10 @@ if [ "$#" -gt 0 ]; then FILES=("$@"); else FILES=(examples/*.ail); fi
 # Modules that use extern (AOT-only): fmt + check + idempotence only.
 AOT_ONLY="test_v07_ffi.ail"
 
-WORK="$(mktemp -d)"
+# A work folder inside the checkout: under MSYS2 with an inherited PATH, mktemp may
+# come from another MSYS installation whose /tmp is a different folder.
+WORK=".fmtrt_work"
+rm -rf "$WORK"; mkdir -p "$WORK"
 CLEAN=()
 trap 'rm -rf "$WORK" "${CLEAN[@]}"' EXIT
 fail=0

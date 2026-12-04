@@ -24,3 +24,5 @@ __pycache__/
 .DS_Store
 Thumbs.db
 tmp_v06_test.txt
+.fmtrt_work/
+.release_check_bin/

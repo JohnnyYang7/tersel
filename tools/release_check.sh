@@ -35,7 +35,7 @@ unset AILANG_MEM_STATS
 bash tools/fmt_roundtrip.sh "$TERSEL"
 
 # AOT: a pure module and the FFI module (links examples/ffi_helper.c)
-bin_dir="$(mktemp -d)"
+bin_dir=".release_check_bin"; rm -rf "$bin_dir"; mkdir -p "$bin_dir"  # not mktemp: see fmt_roundtrip.sh
 for m in test_v04_features test_v07_ffi test_v073_variadic; do
   "$TERSEL" build "examples/$m.ail" "$bin_dir/$m"
   exe="$bin_dir/$m"; [ -e "$exe.exe" ] && exe="$exe.exe"
