@@ -2,7 +2,7 @@
 
 English | [日本語](Document/jp/README_jp.md)
 
-**A deterministic, token-minimized, statically typed programming language built for AI agents — targeting native C++ speed.**
+**A deterministic, token-minimized, statically typed programming language of AI agents, by AI agents, for AI agents — targeting native C++ speed.**
 
 Tersel (derived from *Terse* + *Expression Language*, prototyped as AILang) is designed from the ground up for LLM code generation, automated self-verification, and zero-overhead execution. Instead of sacrificing semantic structure to assembly-like numbering, Tersel combines **canonical 1-token S-expression syntax**, **pure-by-default effect tracking**, **built-in contracts & unit tests**, a **deterministic reference-counted Bytecode VM**, and a **C++17 AOT compiler**.
 
