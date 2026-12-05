@@ -1,4 +1,6 @@
-# Tersel v0.4 Specification
+# Tersel Language Specification
+
+Target: v0.7.3
 
 English | [日本語](Document/jp/SPEC_jp.md)
 
@@ -9,7 +11,7 @@ Source files use `.tsl` (with `.ail` and `.compact.ail` supported for backward c
 
 ## 1. Core Design Principles
 
-1. **Canonical S-expr / JSON AST**: No operator precedence traps, no indentation errors. `ailang fmt` normalizes any module to its canonical 1-token S-expr form.
+1. **Canonical S-expr / JSON AST**: No operator precedence traps, no indentation errors. `tersel fmt` normalizes any module to its canonical 1-token S-expr form.
 2. **Strict Static Typing**: `i64` (`Int`), `f64` (`Float`), `str` (`Str`), `bool` (`Bool`), `void` (`Void`), `sbuf` (`StrBuf`), `IntArr`. No implicit numeric coercion (`to_float` / `to_int` required).
 3. **Pure-by-Default & Explicit Effects**: Functions without an effect list are pure. Side-effecting functions declare `!(io)` (or `(eff io)`).
 4. **Design by Contract (`pre` / `post`)**: Functions can declare preconditions (`pre`) and postconditions (`post`, referencing `result`).
@@ -17,7 +19,7 @@ Source files use `.tsl` (with `.ail` and `.compact.ail` supported for backward c
 
 ## 2. Syntax & Control Flow
 
-### Compact S-expr Syntax (Canonical v0.4)
+### Canonical S-expr Syntax
 
 ```lisp
 (mod example_module
@@ -43,7 +45,7 @@ Source files use `.tsl` (with `.ail` and `.compact.ail` supported for backward c
 - `(= name expr)` — variable reassignment (`set`)
 - `(+= x v)`, `(-= x v)`, `(*= x v)`, `(/= x v)`, `(%= x v)` — numeric compound assignments
 - `(&= x v)`, `(|= x v)`, `(^= x v)` — integer bitwise compound assignments
-- `(defer expr)` — deterministic cleanup
+- `(defer expr)` — deterministic cleanup *(since v0.5)*
 
 ### Control Flow
 - `(if cond then_expr else_expr)`
@@ -53,33 +55,33 @@ Source files use `.tsl` (with `.ail` and `.compact.ail` supported for backward c
 - `(for i start end body...)` — bounded ascending loop `start <= i < end`
 - `(forr i start end step body...)` — stepped loop (`<= end` if `step >= 0`, `>= end` if `step < 0`)
 - `(break)` / `(continue)` — loop control
-- **`put`, `=`, `while` return `void`**: `(put arr idx val)`, `(= name expr)`, and `(while cond ...)` all return `void` (matching `+=`, `for`, `when`, `vec_push`, `map_put`, `set_add`), so any statement form can be freely mixed in `if` branches.
+- **`put`, `=`, `while` return `void`** *(since v0.7.2)*: `(put arr idx val)`, `(= name expr)`, and `(while cond ...)` all return `void` (matching `+=`, `for`, `when`, `vec_push`, `map_put`, `set_add`), so any statement form can be freely mixed in `if` branches.
 
 ## 3. Type System & Composite Data
 
-- **Fixed-Width Types & Casts**: `i8`, `i16`, `i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `f32`, `f64`, `(as Type expr)`
-- **Composite Data**: `(type Alias Target)`, `(struct Name (field Type)...)` + `make` / `.` / `with` (CoW when `rc == 1`), `(enum Name (Variant T...)...)` + `Enum::Variant`, `(Tuple T...)` (`tup`, `tup_get`)
+- **Fixed-Width Types & Casts** *(since v0.5)*: `i8`, `i16`, `i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `f32`, `f64`, `(as Type expr)`
+- **Composite Data** *(since v0.5)*: `(type Alias Target)`, `(struct Name (field Type)...)` + `make` / `.` / `with` (CoW when `rc == 1`), `(enum Name (Variant T...)...)` + `Enum::Variant`, `(Tuple T...)` (`tup`, `tup_get`)
 - **Arrays (`IntArr`)**: `(vec size init)` (`arr_new`), `(at arr idx)` (`arr_get`), `(put arr idx val)` (`arr_set`), `(len arr)` (`arr_len`)
-- **Containers & Views**: `(Vec T)` (`vec_new`, `vec_lit`, `vec_push`, `vec_pop`), `(Arr T N)` (`arr_fixed`), `(Slice T)` (`slice_of`), `strv`
-- **Associative Containers**: `(Map K V)` (`map_new`, `map_get`, `map_put`, `map_has`, `map_del`, `madd`), `(Set T)` (`set_new`, `set_add`, `set_has`, `set_del`)
-- **Error Handling & Exhaustive Match**: `(Opt T)` (`some`, `none`), `(Res T E)` (`ok`, `err`), `(? expr)`, `(match target (pat (when guard)? body)...)` with static exhaustiveness checking
-- **Monomorphized Generics**: `(fn name (type_params T...) ...)`, `(struct Name (type_params T...) ...)`, `(call_t fn (T...) args...)`
+- **Containers & Views** *(since v0.5)*: `(Vec T)` (`vec_new`, `vec_lit`, `vec_push`, `vec_pop`), `(Arr T N)` (`arr_fixed`), `(Slice T)` (`slice_of`), `strv`
+- **Associative Containers** *(since v0.5)*: `(Map K V)` (`map_new`, `map_get`, `map_put`, `map_has`, `map_del`, `madd`), `(Set T)` (`set_new`, `set_add`, `set_has`, `set_del`)
+- **Error Handling & Exhaustive Match** *(since v0.5)*: `(Opt T)` (`some`, `none`), `(Res T E)` (`ok`, `err`), `(? expr)`, `(match target (pat (when guard)? body)...)` with static exhaustiveness checking
+- **Monomorphized Generics** *(since v0.6)*: `(fn name (type_params T...) ...)`, `(struct Name (type_params T...) ...)`, `(call_t fn (T...) args...)`
 
 ## 4. Operations & Pipelines
 
 ### Numeric & Bitwise Operations
 - Arithmetic (same numeric type `i64` or `f64`): `+`, `-`, `*`, `/`, `pow`, `abs`, `min`, `max`
-- **Variadic `+` and `*`**: `(+ a b c ...)` and `(* a b c ...)` accept 2 or more arguments, folded left-associatively (`(+ (+ a b) c)`) to preserve binary `f64` rounding, and formatted flat by `tersel fmt`. (`-` and `/` remain binary.)
+- **Variadic `+` and `*`** *(since v0.7.3)*: `(+ a b c ...)` and `(* a b c ...)` accept 2 or more arguments, folded left-associatively (`(+ (+ a b) c)`) to preserve binary `f64` rounding, and formatted flat by `tersel fmt`. (`-` and `/` remain binary.)
 - Integer only: `%` (`mod`), `&`, `|`, `^`, `~`, `<<`, `>>`
 - Float only: `sqrt`
 - Conversions: `to_float` (`i64 -> f64`), `to_int` (`f64 -> i64`)
-- **Wrapping & Bit/Math Ops**: `+%`, `-%`, `*%`, `divmod`, `popcnt`, `clz`, `clamp`, `sin`, `cos`, `tan`, `exp`, `log`, `floor`, `ceil`, `round`
+- **Wrapping & Bit/Math Ops** *(since v0.5)*: `+%`, `-%`, `*%`, `divmod`, `popcnt`, `clz`, `clamp`, `sin`, `cos`, `tan`, `exp`, `log`, `floor`, `ceil`, `round`
 
 ### Comparison, Logic & I/O
 - `==`, `!=` (same non-void type -> `bool`)
 - `<`, `<=`, `>`, `>=` (same numeric type -> `bool`)
 - `and`, `or` (variadic: 2 or more `bool` args, right-associative short-circuiting), `not`
-  - **Variadic `and` / `or`**: `(and a b c ...)` and `(or a b c ...)` accept 2 or more boolean arguments (expanded right-associatively by the parser and formatted flat by `tersel fmt`).
+  - **Variadic `and` / `or`** *(since v0.7.2)*: `(and a b c ...)` and `(or a b c ...)` accept 2 or more boolean arguments (expanded right-associatively by the parser and formatted flat by `tersel fmt`).
 - `(print str)` — requires `!(io)` effect
 
 ### Strings & `StrBuf`
@@ -91,23 +93,23 @@ Source files use `.tsl` (with `.ail` and `.compact.ail` supported for backward c
 - `(len x)` — length of `str`, `IntArr`, or `sbuf`
 - `(cat s1 s2 ...)`, `(slice s start end)`, `(str_contains s sub)`, `(str_replace s old new)`, `(str_upper s)`, `(str_lower s)`, `(int_to_str n)`, `(float_to_str x)`
 
-### Text, Regex & Binary Primitives
+### Text, Regex & Binary Primitives *(since v0.6)*
 - `scan_lines`, `fields`, `split`, `join`, `trim`, `re_match`, `re_find`, `re_sub`, `bytes` (`bytes_new`, `bytes_len`, `bytes_get`, `bytes_set`, `pack`, `unpack`), `hash`, `sort`
 
-### Stream Fusion Pipelines
+### Stream Fusion Pipelines *(since v0.6)*
 - `(|> src (filter ...) (map ...) (take n) (sum | count | fold | any | all | collect | each))` — fused at compile time into a single zero-allocation loop
 
 ## 5. Effects & Verification
 
-- **Strict `!(mut)` Effect Isolation**:
+- **Strict `!(mut)` Effect Isolation** *(since v0.7)*:
   - In-place container mutations (`put`, `vec_push`, `vec_pop`, `sb_push`, `sb_fmt`, `map_put`, `map_del`, `madd`, `set_add`, `set_del`, `bytes_set`, `sort`) require `!(mut)` unless the target is provably a freshly allocated local container (`vec`, `vec_new`, `vec_lit`, `arr_fixed`, `sbuf`, `map_new`, `set_new`, `bytes_new`, `pack`, `scan_lines`, `fields`, `split`).
   - Calling a `!(mut)` Tersel function with only fresh local containers does not require `!(mut)` on the caller.
-- **Deterministic Cleanup & Verification**: `(defer expr)`, `(prop name ((x Type)...) body)`, `tersel patch <file> <fn> <patch>`
+- **Deterministic Cleanup & Verification** *(since v0.5)*: `(defer expr)`, `(prop name ((x Type)...) body)`, `tersel patch <file> <fn> <patch>`
 
 ## 6. Modules, Filesystem I/O & C ABI FFI
 
-- **Filesystem I/O & Modules**: `!(fs)` effect (`read_text`, `write_text`, `read_bytes`, `write_bytes`, `file_exists`), `(use "module.ail")`
-- **Minimal C ABI FFI (`!(ffi)`, `extern`, `link`) — AOT-Only**:
+- **Filesystem I/O & Modules** *(since v0.6)*: `!(fs)` effect (`read_text`, `write_text`, `read_bytes`, `write_bytes`, `file_exists`), `(use "module.ail")`
+- **Minimal C ABI FFI (`!(ffi)`, `extern`, `link`) — AOT-Only** *(since v0.7)*:
   - `(link "file.c" | "lib" | "-lfoo")` — links C/C++/object files or libraries in `tersel build` (also supports CLI `--link`, `-l`, `-L`).
   - `(extern name ((arg Type)...) RetType [!(ffi ...)])` — declares a C ABI function (`ffi` effect is auto-attached; allowed types: fixed-width numerics, `Bool`, `Str` as `const char*`, and `Void` return). Reserved/conflicting C/codegen names (`main`, `abs`, `div`, `fn_*`, `ail_*`, `v_*`, `st_*`, `en_*`, `__*`) are rejected.
   - **String ownership**: `extern` functions returning `Str` must return a static or borrowed `const char*` (or `NULL`, converted to `""`); Tersel copies the string immediately and never calls `free()`.
@@ -124,7 +126,7 @@ tersel fmt   <file>
 tersel patch <file> <fn> <patch>
 ```
 
-## 8. Formatting & Diagnostics
+## 8. Formatting & Diagnostics *(since v0.7.3)*
 
 - **Complete `tersel fmt` Roundtrip**: `format_expr()` and `format_canonical_module()` cover all AST ops and top-level declarations (`use`, `type`, `struct`, `enum`, `prop`, `type_params`). Unknown AST ops fail fast with an error instead of emitting truncated output.
 - **Bracket Diagnostics**: Unclosed `(` / `!(` and unexpected `)` report the line number and leading tokens (e.g., `unclosed '(' opened at line 12: (fn dijkstra ...`).
@@ -132,6 +134,8 @@ tersel patch <file> <fn> <patch>
 - **`tersel fmt` formats the file as written**: imported modules (`use`) are not inlined and generic declarations keep their `type_params` (the resolved, monomorphized program is still type-checked first).
 
 ## 9. Built-in Signatures & Quick Reference
+
+*(Note: Formerly section 9; section numbering is preserved for CHANGELOG link stability.)*
 
 ### Common Pitfalls
 - **Both branches of `if` must return the exact same type**: all statement forms (`put`, `=`, `+=`–`^=`, `while`, `for`, `when`, `vec_push`, `map_put`, `set_add`, etc.) return `void`; for single-branch side effects, `(when cond stmt...)` also returns `void`.

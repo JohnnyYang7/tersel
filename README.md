@@ -107,7 +107,7 @@ g++ -O2 -std=c++17 -static cpp/ailang.cpp -o tersel
 # Print VM deterministic memory statistics
 AILANG_MEM_STATS=1 ./tersel run examples/pi_10000_v04.ail
 
-# Normalize to canonical v0.4 S-expr form
+# Normalize to canonical S-expr form
 ./tersel fmt examples/pi_10000.compact.ail
 
 # Compile ahead-of-time to a native executable
@@ -128,7 +128,7 @@ AILANG_MEM_STATS=1 ./tersel run examples/pi_10000_v04.ail
 
 ## Repository Layout
 
-- [SPEC.md](SPEC.md) — Tersel v0.4–v0.7 language specification ([日本語](Document/jp/SPEC_jp.md))
+- [SPEC.md](SPEC.md) — Tersel language specification (target: v0.7.3) ([日本語](Document/jp/SPEC_jp.md))
 - [AGENTS.md](AGENTS.md) — Project design principles & development guidelines ([日本語](Document/jp/AGENTS_JP.md))
 - [cpp/](cpp/) — C++17 reference implementation (`ast.hpp`, `parser.hpp`, `typecheck.hpp`, `vm.hpp`, `codegen.hpp`, `ailang.cpp`)
 - [examples/](examples/) — Sample programs and benchmarks (`test_v04_features.ail`, `test_v05_phase2.ail`, `test_v06_phase3.ail`, `test_v07_mut.ail`, `test_v07_ffi.ail`, `pi_10000_v04.ail`, etc.)

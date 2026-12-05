@@ -107,7 +107,7 @@ g++ -O2 -std=c++17 -static cpp/ailang.cpp -o tersel
 # VM の決定論的メモリ統計を表示
 AILANG_MEM_STATS=1 ./tersel run examples/pi_10000_v04.ail
 
-# v0.4 正準 S式フォーマットへ正規化
+# 正準 S式フォーマットへ正規化
 ./tersel fmt examples/pi_10000.compact.ail
 
 # ネイティブ実行ファイルへ AOT コンパイル
@@ -128,7 +128,7 @@ AILANG_MEM_STATS=1 ./tersel run examples/pi_10000_v04.ail
 
 ## リポジトリ構成
 
-- [SPEC_jp.md](SPEC_jp.md) — Tersel v0.4〜v0.7 言語仕様書（[English](../../SPEC.md)）
+- [SPEC_jp.md](SPEC_jp.md) — Tersel 言語仕様書（対象: v0.7.3）（[English](../../SPEC.md)）
 - [AGENTS_JP.md](AGENTS_JP.md) — 開発ルール・設計指針（[English](../../AGENTS.md)）
 - `cpp/` — C++17 リファレンス実装（`ast.hpp`, `parser.hpp`, `typecheck.hpp`, `vm.hpp`, `codegen.hpp`, `ailang.cpp`）
 - `examples/` — サンプルコード・ベンチマーク（`test_v04_features.ail`, `test_v05_phase2.ail`, `test_v06_phase3.ail`, `test_v07_mut.ail`, `test_v07_ffi.ail`, `pi_10000_v04.ail` 等）

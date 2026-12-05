@@ -37,7 +37,7 @@
 | パス | 役割 |
 |---|---|
 | [README_jp.md](README_jp.md) | 日本語版 README（[English](../../README.md)） |
-| [SPEC_jp.md](SPEC_jp.md) | 日本語版 言語仕様書 v0.4〜v0.7（[English](../../SPEC.md)） |
+| [SPEC_jp.md](SPEC_jp.md) | 日本語版 言語仕様書（対象: v0.7.3）（[English](../../SPEC.md)） |
 | [01_primes_1000_jp.md](01_primes_1000_jp.md) | 第1回レポート（[English](../01_primes_1000.md)） |
 | [02_pi_10000_jp.md](02_pi_10000_jp.md) | 第2回レポート（[English](../02_pi_10000.md)） |
 | [03_language_spec_plan_jp.md](03_language_spec_plan_jp.md) | 第3回計画書（[English](../03_language_spec_plan.md)） |
