@@ -1,6 +1,6 @@
 # Tersel Language Specification
 
-Target: v0.8.1
+Target: v0.8.2
 
 English | [日本語](Document/jp/SPEC_jp.md)
 
@@ -148,7 +148,9 @@ tersel patch <file> <fn> <patch>
 - **Empty `Vec`**: always specify the element type, e.g. `(vec_lit i64)` or `(vec_lit str)`.
 - **`do` blocks**: evaluate statements sequentially and return the value of the **last** expression.
 - **`test` expressions**: `(test name (solve arg...) expected)` compares directly; do not wrap in `(== ...)`.
-- **Names**: a function defined in the module wins over a built-in of the same name *(since v0.8)*.
+- **Names**: a function defined in the module, or reached through `use`, wins over a built-in of the same name *(since v0.8; `use` since v0.8.2)*. Defining a name twice is an error, also across modules; only the entry function of an imported module may share its name.
+- **Evaluation order**: operands and arguments are evaluated from left to right.
+- **Recursion** is limited to 10,000 nested calls *(since v0.8.2; 200 before)*.
 - **Iterating a `Map` / `Set`**: `(|> (keys m) (each (lam (k) ...)))`, in ascending key order.
 
 ### Containers (`Vec`, `Map`, `Set`)
@@ -188,6 +190,7 @@ tersel patch <file> <fn> <patch>
 | `join` / `scan_lines` | `(join xs:(Vec str) sep) -> str`, `(scan_lines s) -> (Vec str)` | Join / split lines |
 | `int_to_str` / `float_to_str` | `(int_to_str n:i64) -> str` | Number to string |
 | `parse_int` | `(parse_int s:str) -> (Opt i64)` | Whole string must be `-?[0-9]+` and fit `i64`, else `none` |
+| `read_text` / `write_text` | `(read_text path) -> (Res str str)`, `(write_text path s) -> (Res bool str)` | Need `!(fs)`. `(match (read_text p) ((ok s) s) ((err e) ""))` |
 | `fmt` | `(fmt "pat {}" args...) -> str` | `{}` or `{:0Nd}` / `%0Nd` |
 | `sbuf` / `sb_push` / `sb_fmt` / `sb_str` | `(sbuf)->sbuf`, `(sb_push sb s)->void`, `(sb_str sb)->str` | String builder |
 

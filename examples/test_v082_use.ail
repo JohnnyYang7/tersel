@@ -1,0 +1,10 @@
+; v0.8.2: a function reached through `use` wins over a built-in of the same name.
+; Both modules have a `main`; the one here is used.
+(mod test_v082_use
+  (use "mod_shadow.ail")
+  (use "mod_math.ail")
+  (test imported_wins (keys 4) 10)
+  (test builtin_still_there (first_len "abc,d") 3)
+  (test other_module (square 5) 25)
+  (fn main () i64 (+ (keys 4) (square 2)))
+  (entry main))

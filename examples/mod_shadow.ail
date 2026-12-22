@@ -1,0 +1,7 @@
+; helpers for test_v082_use.ail: a function named like a built-in, and an entry of its own
+(mod mod_shadow
+  (fn keys ((n i64)) i64
+    (if (<= n 0) 0 (+ n (keys (- n 1)))))
+  (fn first_len ((s str)) i64 (len (at (split s ",") 0)))
+  (fn main () i64 (keys 3))
+  (entry main))

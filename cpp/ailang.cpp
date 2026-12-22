@@ -150,7 +150,28 @@ std::string describe_edit(const ailang::IndentFix::Edit& e) {
 
 } // namespace
 
-int main(int argc, char** argv) {
+// MinGW g++ links default-manifest.o by a path it does not quote, so linking fails when the compiler
+// is installed under a path with a space (such as a user profile). The manifest is optional: in that
+// case write a specs file that leaves it out, and return the option that selects it.
+static std::string mingw_space_specs(const std::string& cxx, const std::string& specs_path) {
+#ifdef _WIN32
+    std::string found;
+    if (FILE* p = _popen((cxx + " -print-file-name=default-manifest.o 2>NUL").c_str(), "r")) {
+        char buf[1024];
+        while (fgets(buf, sizeof buf, p)) found += buf;
+        _pclose(p);
+    }
+    while (!found.empty() && (found.back() == '\n' || found.back() == '\r')) found.pop_back();
+    if (found.find(' ') == std::string::npos) return "";
+    std::ofstream(specs_path) << "*endfile:\ncrtend.o%s\n\n";
+    return " -specs=\"" + specs_path + "\"";
+#else
+    (void)cxx; (void)specs_path;
+    return "";
+#endif
+}
+
+static int tersel_main(int argc, char** argv) {
     if (argc >= 2) {
         const std::string a1 = argv[1];
         if (a1 == "--version" || a1 == "-V" || a1 == "version") {
@@ -193,6 +214,7 @@ int main(int argc, char** argv) {
             ailang::JsonValue raw_prog = ailang::parse_module_raw(path, src);
             std::set<std::string> sibling_fns;  // so the patch resolves names exactly as the file does
             for (const auto& kv : raw_prog.get("functions").as_object()) sibling_fns.insert(kv.first);
+            for (const auto& n : ailang::imported_fns(path, src)) sibling_fns.insert(n);
             ailang::JsonValue patch_mod = ailang::SExprParser("(mod __patch " + patch_src + ")").parse_module(sibling_fns);
             const auto& pfns = patch_mod.get("functions").as_object();
             if (!pfns.count(fn_name)) throw std::runtime_error("Patch does not define function: " + fn_name);
@@ -247,11 +269,7 @@ int main(int argc, char** argv) {
                 std::ofstream ofs(gen_cpp);
                 ofs << ailang::CppCodegen(prog).generate();
             }
-            std::string specs_flag;
-            // Local WinLibs workaround (gitignored); only meaningful for the default g++
-            if (!cxx_from_env && std::filesystem::exists("cpp/winlibs.specs")) {
-                specs_flag = " -specs=cpp/winlibs.specs";
-            }
+            const std::string specs_flag = cxx_from_env ? "" : mingw_space_specs(cxx, out_bin + ".specs");
             // v0.7: (link ...) entries from the module (+ imported modules) and CLI --link/-l/-L options
             std::filesystem::path base_dir = std::filesystem::path(path).parent_path();
             if (base_dir.empty()) base_dir = std::filesystem::current_path();
@@ -283,15 +301,17 @@ int main(int argc, char** argv) {
             }
             // macOS has no static libc (crt0.o), so AOT binaries link dynamically there.
 #ifdef __APPLE__
-            const std::string static_flag = "";
+            const std::string static_flag = " -pthread";
 #else
-            const std::string static_flag = " -static";
+            const std::string static_flag = " -static -pthread";
 #endif
             std::string build_cmd = cxx + " -O2 -std=c++17" + static_flag + specs_flag + " \"" + gen_cpp + "\"";
             for (const auto& a : src_args) build_cmd += " " + a;
             build_cmd += " -o \"" + out_bin + "\"";
             for (const auto& a : lib_args) build_cmd += " " + a;
-            if (run_shell(build_cmd) != 0)
+            const bool built = run_shell(build_cmd) == 0;
+            if (!specs_flag.empty()) std::filesystem::remove(out_bin + ".specs");
+            if (!built)
                 throw std::runtime_error("AOT C++ compile failed (see compiler output above; generated source: " +
                                          gen_cpp + ")");
             std::cout << "[BUILD] OK: " << out_bin << "\n";
@@ -334,3 +354,5 @@ int main(int argc, char** argv) {
         return 1;
     }
 }
+
+int main(int argc, char** argv) { return run_on_big_stack(tersel_main, argc, argv); }

@@ -7,6 +7,25 @@ Versions before 1.0 may change the language between minor versions. Full details
 
 Prebuilt binaries are attached to [GitHub Releases](https://github.com/JohnnyYang7/tersel/releases) from v0.7.3 on.
 
+## [0.8.2] - 2026-12-22
+
+Bug fixes in the VM and AOT, found by having models solve nine new tasks. Upgrading is recommended: two of the bugs give wrong results or crash correct programs.
+
+In that run (45 trials per model and prompt), 15 of the 18 first replies that failed test cases were correct; the VM was wrong. The earlier repairbench numbers are not affected: none of their failures passes with this version. The run also confirms the examples in SPEC §10 on tasks that were not used to choose them: with Claude Haiku total output fell from 2922 to 2112 tokens (-810 ± 216). Three more examples brought no further gain, so SPEC keeps two.
+
+### Fixed
+- **VM: `split` and `scan_lines` could read freed memory** while allocating the parts, and then fail with a `basic_string::substr` error or return wrong text, depending on how many strings were alive. Objects on the VM heap no longer move.
+- **AOT: operands and arguments are evaluated from left to right**, as in the VM. C++ leaves the order open, so `(f (vec_pop v) (vec_pop v))` or `(/ (vec_pop v) (vec_pop v))` could swap its arguments in `tersel build`.
+- `tersel build` works when MinGW g++ is installed under a path with a space, such as a Windows user profile.
+- A function reached through `use` wins over a built-in of the same name, as one defined in the module does.
+
+### Changed
+- Defining a function, parameter, struct, enum, type or extern twice is an error. The last definition won silently in a module, and the first one across modules. The entry function of an imported module may still share its name with one of yours.
+- Recursion may go 10,000 calls deep, up from 200, in the VM and AOT.
+- AOT: `at` no longer copies the element when it is only read. A Game of Life on nested `Vec`s went from 1.09 s to 0.16 s of CPU time; summing a million CSV rows by key, also helped by a faster `split`, from 1.20 s to 0.94 s (medians of 5 runs on a loaded PC).
+- VM: moving a number no longer goes through the reference counting code. 3,000 digits of pi went from 0.72 s to 0.62 s of CPU time (medians of 11 runs); programs dominated by containers are unchanged.
+- SPEC documents `read_text` / `write_text`, evaluation order and the recursion limit.
+
 ## [0.8.1] - 2026-12-22
 
 Less thinking per program: `)` at line ends are repaired by a tool, and code that models naturally write is accepted.
@@ -129,6 +148,7 @@ First public release.
 - Bytecode VM with a 16-byte `VMVal` and deterministic reference counting (`leaked=0`), and a C++17 AOT compiler (`tersel build`).
 - `StrBuf` / `fmt`, `tersel fmt`.
 
+[0.8.2]: https://github.com/JohnnyYang7/tersel/compare/v0.8.1...v0.8.2
 [0.8.1]: https://github.com/JohnnyYang7/tersel/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/JohnnyYang7/tersel/compare/v0.7.3...v0.8.0
 [0.7.3]: https://github.com/JohnnyYang7/tersel/compare/v0.7.2...v0.7.3

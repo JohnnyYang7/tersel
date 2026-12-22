@@ -1275,7 +1275,7 @@ class SExprParser {
         return JsonValue(std::move(obj));
     }
 
-    // Names of the functions defined by the module being parsed
+    // Names of the functions the module being parsed defines or imports; they win over built-ins
     static std::set<std::string>& module_fns() {
         static std::set<std::string> names;
         return names;
@@ -1283,6 +1283,16 @@ class SExprParser {
 
 public:
     explicit SExprParser(const std::string& src) : src_(src) {}
+
+    // Read only the top level: names of the functions and targets of the `use` forms.
+    void scan_module(std::set<std::string>& fns, std::vector<std::string>& uses) {
+        const SExpr root = parse_node();
+        for (const auto& it : root.items) {
+            if (it.kind != SExpr::Kind::List || it.items.size() < 2) continue;
+            if (it.items[0].text == "fn") fns.insert(it.items[1].text);
+            else if (it.items[0].text == "use") uses.push_back(it.items[1].text);
+        }
+    }
 
     JsonValue parse_module(std::set<std::string> known_fns = {}) {
         SExpr root = parse_node();
@@ -1368,10 +1378,12 @@ public:
                 }
                 if (!has_ffi) effects.insert(effects.begin(), JsonValue(std::string("ffi")));
                 ext_obj["effects"] = JsonValue(std::move(effects));
+                if (externs.count(ext_name)) throw ValidationError("Duplicate extern '" + ext_name + "'");
                 externs[ext_name] = JsonValue(std::move(ext_obj));
             } else if (head == "type") {
                 if (item.items.size() != 3 || item.items[1].kind != SExpr::Kind::Symbol)
                     throw ValidationError("type requires (type Alias Target)");
+                if (type_aliases.count(item.items[1].text)) throw ValidationError("Duplicate type '" + item.items[1].text + "'");
                 type_aliases[item.items[1].text] = JsonValue(sexpr_to_type_str(item.items[2]));
             } else if (head == "struct") {
                 if (item.items.size() < 3 || item.items[1].kind != SExpr::Kind::Symbol)
@@ -1398,6 +1410,7 @@ public:
                     fields.push_back(JsonValue(std::move(fo)));
                 }
                 sobj["fields"] = JsonValue(std::move(fields));
+                if (structs.count(item.items[1].text)) throw ValidationError("Duplicate struct '" + item.items[1].text + "'");
                 structs[item.items[1].text] = JsonValue(std::move(sobj));
             } else if (head == "enum") {
                 if (item.items.size() < 3 || item.items[1].kind != SExpr::Kind::Symbol)
@@ -1416,6 +1429,7 @@ public:
                     variants.push_back(JsonValue(std::move(vo)));
                 }
                 eobj["variants"] = JsonValue(std::move(variants));
+                if (enums.count(item.items[1].text)) throw ValidationError("Duplicate enum '" + item.items[1].text + "'");
                 enums[item.items[1].text] = JsonValue(std::move(eobj));
             } else if (head == "fn") {
                 if (item.items.size() < 5) throw ValidationError("Invalid fn form");
@@ -1436,6 +1450,8 @@ public:
                     if (p.kind != SExpr::Kind::List || p.items.size() != 2)
                         throw ValidationError("Invalid param in " + fn_name);
                     JsonObject po;
+                    for (const auto& q : params)
+                        if (q.get("name").as_string() == p.items[0].text) throw ValidationError("Duplicate param '" + p.items[0].text + "' in " + fn_name);
                     po["name"] = JsonValue(p.items[0].text);
                     po["type"] = JsonValue(sexpr_to_type_str(p.items[1]));
                     params.push_back(JsonValue(std::move(po)));
@@ -1472,6 +1488,7 @@ public:
                 fn_obj["pre"] = JsonValue(std::move(pre));
                 fn_obj["post"] = JsonValue(std::move(post));
                 fn_obj["body"] = sexpr_to_body(item.items, idx);
+                if (fns.count(fn_name)) throw ValidationError("Duplicate fn '" + fn_name + "'");
                 fns[fn_name] = JsonValue(std::move(fn_obj));
             } else if (head == "test") {
                 if (item.items.size() != 4) throw ValidationError("Invalid test form");
@@ -1523,15 +1540,57 @@ public:
     }
 };
 
+inline std::filesystem::path module_dir(const std::string& path) {
+    std::filesystem::path dir = std::filesystem::path(path).parent_path();
+    return dir.empty() ? std::filesystem::current_path() : dir;
+}
+
+inline std::filesystem::path find_used_module(const std::filesystem::path& base_dir, const std::string& target) {
+    std::filesystem::path p = base_dir / target;
+    if (!std::filesystem::exists(p) && p.extension().empty()) {
+        if (std::filesystem::exists(p.string() + ".ail")) p = p.string() + ".ail";
+        else if (std::filesystem::exists(p.string() + ".tsl")) p = p.string() + ".tsl";
+    }
+    return p;
+}
+
+// Names of all functions that `src` reaches through `use`, directly or not. Files that cannot be
+// read or parsed are skipped here: resolve_uses_rec reports them.
+inline void collect_imported_fns(const std::filesystem::path& base_dir, const std::string& src,
+                                 std::set<std::string>& visited, std::set<std::string>& out) {
+    if (src.find("use") == std::string::npos) return;
+    std::set<std::string> own;
+    std::vector<std::string> uses;
+    try { SExprParser(src).scan_module(own, uses); } catch (const std::exception&) { return; }
+    for (const auto& u : uses) {
+        const std::filesystem::path p = find_used_module(base_dir, u);
+        if (!visited.insert(std::filesystem::weakly_canonical(p).string()).second) continue;
+        std::ifstream ifs(p);
+        if (!ifs) continue;
+        std::ostringstream ss;
+        ss << ifs.rdbuf();
+        std::vector<std::string> ignored;
+        try { SExprParser(ss.str()).scan_module(out, ignored); } catch (const std::exception&) { continue; }
+        collect_imported_fns(p.parent_path(), ss.str(), visited, out);
+    }
+}
+
+inline std::set<std::string> imported_fns(const std::string& path, const std::string& src) {
+    std::set<std::string> visited, out;
+    if (!path.empty()) visited.insert(std::filesystem::weakly_canonical(path).string());
+    collect_imported_fns(module_dir(path), src, visited, out);
+    return out;
+}
+
 inline JsonValue parse_module_raw(const std::string& path, const std::string& src) {
     if ((path.size() >= 4 && path.substr(path.size() - 4) == ".tsl") ||
         (path.size() >= 4 && path.substr(path.size() - 4) == ".ail") ||
         (path.size() >= 12 && path.substr(path.size() - 12) == ".compact.ail")) {
-        return SExprParser(src).parse_module();
+        return SExprParser(src).parse_module(imported_fns(path, src));
     }
     for (char c : src) {
         if (c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == ';') continue;
-        if (c == '(') return SExprParser(src).parse_module();
+        if (c == '(') return SExprParser(src).parse_module(imported_fns(path, src));
         break;
     }
     return JsonParser(src).parse();
@@ -1542,11 +1601,7 @@ inline void resolve_uses_rec(JsonObject& root_obj, const std::filesystem::path& 
     if (!cur_mod.has("uses")) return;
     for (const auto& u : cur_mod.get("uses").as_array()) {
         std::string target = u.as_string();
-        std::filesystem::path p = base_dir / target;
-        if (!std::filesystem::exists(p) && p.extension().empty()) {
-            if (std::filesystem::exists(p.string() + ".ail")) p = p.string() + ".ail";
-            else if (std::filesystem::exists(p.string() + ".tsl")) p = p.string() + ".tsl";
-        }
+        std::filesystem::path p = find_used_module(base_dir, target);
         std::string canon = std::filesystem::weakly_canonical(p).string();
         if (visited.count(canon)) continue;
         visited.insert(canon);
@@ -1557,10 +1612,17 @@ inline void resolve_uses_rec(JsonObject& root_obj, const std::filesystem::path& 
         JsonValue imp = parse_module_raw(p.string(), ss.str());
         resolve_uses_rec(root_obj, p.parent_path(), visited, imp);
 
-        auto merge_obj = [](JsonObject& dst, const JsonValue& src_map) {
+        // One name, one definition: a clash is an error, never a silent choice. Two exceptions: an
+        // equal type alias, and the entry function of an imported module, which is not needed.
+        const std::string imp_entry = imp.has("entry") && imp.get("entry").is_string() ? imp.get("entry").as_string() : "";
+        auto merge_obj = [&](JsonObject& dst, const JsonValue& src_map) {
             if (!src_map.is_object()) return;
             for (const auto& [k, v] : src_map.as_object()) {
-                if (!dst.count(k)) dst[k] = v;
+                auto it = dst.find(k);
+                if (it == dst.end()) { dst[k] = v; continue; }
+                if (k == imp_entry) continue;
+                if (v.is_string() && it->second.is_string() && v.as_string() == it->second.as_string()) continue;
+                throw ValidationError("'" + k + "' from (use \"" + target + "\") is already defined by this module or another `use`; rename one of them");
             }
         };
         if (imp.has("types")) {

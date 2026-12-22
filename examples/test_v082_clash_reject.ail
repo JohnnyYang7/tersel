@@ -1,0 +1,5 @@
+; `square` is defined here and in mod_math: an error, not a silent choice
+(mod test_v082_clash_reject
+  (use "mod_math.ail")
+  (fn square ((x i64)) i64 (+ x x))
+  (test t (square 3) 6))

@@ -80,10 +80,10 @@ C++17 対応コンパイラ（`g++`, `clang++`, MSVC）のみでビルドでき�
 
 ```bash
 # Linux / macOS / MinGW-w64
-g++ -O2 -std=c++17 cpp/ailang.cpp -o tersel
+g++ -O2 -std=c++17 -pthread cpp/ailang.cpp -o tersel
 
 # 配布用の単体バイナリ（Windows で MinGW のランタイム DLL が不要になる）
-g++ -O2 -std=c++17 -static cpp/ailang.cpp -o tersel
+g++ -O2 -std=c++17 -static -pthread cpp/ailang.cpp -o tersel
 ```
 
 ### C++ コンパイラが必要な場面
@@ -131,7 +131,7 @@ AILANG_MEM_STATS=1 ./tersel run examples/pi_10000_v04.ail
 
 ## リポジトリ構成
 
-- [SPEC_jp.md](SPEC_jp.md) — Tersel 言語仕様書（対象: v0.8.1）（[English](../../SPEC.md)）
+- [SPEC_jp.md](SPEC_jp.md) — Tersel 言語仕様書（対象: v0.8.2）（[English](../../SPEC.md)）
 - [AGENTS_JP.md](AGENTS_JP.md) — 開発ルール・設計指針（[English](../../AGENTS.md)）
 - `cpp/` — C++17 リファレンス実装（`ast.hpp`, `parser.hpp`, `typecheck.hpp`, `vm.hpp`, `codegen.hpp`, `ailang.cpp`）
 - `examples/` — サンプルコード・ベンチマーク（`test_v04_features.ail`, `test_v05_phase2.ail`, `test_v06_phase3.ail`, `test_v07_mut.ail`, `test_v07_ffi.ail`, `pi_10000_v04.ail` 等）

@@ -1,6 +1,6 @@
 # Tersel 言語仕様書
 
-対象: v0.8.1
+対象: v0.8.2
 
 [English](../../SPEC.md) | 日本語
 
@@ -148,7 +148,9 @@ tersel patch <file> <fn> <patch>
 - **空の `Vec`**: 必ず要素型を指定する（例: `(vec_lit i64)`, `(vec_lit str)`）。
 - **`do` ブロック**: 文を順に評価し、**最後の式**の値を返す。
 - **`test` 式**: `(test name (solve arg...) expected)` は直接値比較を行うため `(== ...)` で包まない。
-- **名前**: モジュール内で定義した関数は、同名の組み込みより優先される *(since v0.8)*。
+- **名前**: モジュール内で定義した関数と、`use` で読み込んだ関数は、同名の組み込みより優先される *(since v0.8、`use` は v0.8.2)*。同じ名前を 2 回定義するとエラー。モジュールをまたいでも同じ。例外は、読み込んだモジュールの entry の関数だけ。
+- **評価の順番**: 演算の対象と引数は、左から右へ評価する。
+- **再帰**は 10,000 段まで *(since v0.8.2。以前は 200 段)*。
 - **`Map` / `Set` の列挙**: `(|> (keys m) (each (lam (k) ...)))`。キーの昇順。
 
 ### コンテナ（`Vec`, `Map`, `Set`）
@@ -188,6 +190,7 @@ tersel patch <file> <fn> <patch>
 | `join` / `scan_lines` | `(join xs:(Vec str) sep) -> str`, `(scan_lines s) -> (Vec str)` | 結合 / 行分割 |
 | `int_to_str` / `float_to_str` | `(int_to_str n:i64) -> str` | 数値を文字列化 |
 | `parse_int` | `(parse_int s:str) -> (Opt i64)` | 文字列全体が `-?[0-9]+` で `i64` に収まるときだけ `some`、他は `none` |
+| `read_text` / `write_text` | `(read_text path) -> (Res str str)`, `(write_text path s) -> (Res bool str)` | `!(fs)` が必要。`(match (read_text p) ((ok s) s) ((err e) ""))` |
 | `fmt` | `(fmt "pat {}" args...) -> str` | `{}` または `{:0Nd}` / `%0Nd` |
 | `sbuf` / `sb_push` / `sb_fmt` / `sb_str` | `(sbuf)->sbuf`, `(sb_push sb s)->void`, `(sb_str sb)->str` | 高速文字列ビルダー |
 

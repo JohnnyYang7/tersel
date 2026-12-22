@@ -2,6 +2,7 @@
 // Tersel v0.5-v0.7: Flat Statement/Expression AOT C++17 Code Generator
 
 #include "ast.hpp"
+#include "big_stack.hpp"
 #include <iomanip>
 #include <sstream>
 
@@ -53,7 +54,7 @@ class CppCodegen {
     std::string gen_compare(const std::string& op, const JsonValue& expr, const std::map<std::string, std::string>& env) {
         static const std::map<std::string, std::string> sym = {
             {"eq", "=="}, {"neq", "!="}, {"lt", "<"}, {"lte", "<="}, {"gt", ">"}, {"gte", ">="}};
-        std::string l = gen_expr(expr.get("left"), env), r = gen_expr(expr.get("right"), env);
+        std::string l = gen_read(expr.get("left"), env), r = gen_read(expr.get("right"), env);
         if (is_scalar_or_str(infer_type(expr.get("left"), env))) return "(" + l + " " + sym.at(op) + " " + r + ")";
         if (op == "eq") return "ail_eq(" + l + ", " + r + ", 0.0)";
         if (op == "neq") return "(!ail_eq(" + l + ", " + r + ", 0.0))";
@@ -339,7 +340,135 @@ class CppCodegen {
         }
     }
 
+    // C++ leaves the order of evaluating operands and arguments open; Tersel evaluates them left to
+    // right. When one operand has an effect that another could see, bind them to temporaries in order.
+
+    // Fields of the operands of `op`, in evaluation order (must match BytecodeVM's compile_expr).
+    static const std::vector<const char*>* operand_fields(const std::string& op) {
+        static const std::map<std::string, std::vector<const char*>> table = [] {
+            std::map<std::string, std::vector<const char*>> t;
+            for (const char* o : {"add", "sub", "mul", "div", "mod", "pow", "min", "max", "wadd", "wsub", "wmul", "divmod",
+                                  "bit_and", "bit_or", "bit_xor", "shl", "shr", "eq", "neq", "lt", "lte", "gt", "gte"})
+                t[o] = {"left", "right"};
+            for (const char* o : {"fields", "split", "join", "re_match", "re_find", "bytes_get", "write_text", "write_bytes"})
+                t[o] = {"a", "b"};
+            for (const char* o : {"re_sub", "bytes_set", "pack", "unpack"}) t[o] = {"a", "b", "c"};
+            for (const char* o : {"map_get", "map_has", "map_del"}) t[o] = {"map", "key"};
+            for (const char* o : {"set_add", "set_has", "set_del"}) t[o] = {"set", "val"};
+            for (const char* o : {"vec_push", "heap_push"}) t[o] = {"vec", "val"};
+            for (const char* o : {"arr_new", "vec_new"}) t[o] = {"size", "init"};
+            for (const char* o : {"slice_of", "strv"}) t[o] = {"src", "start", "end"};
+            t["clamp"] = {"val", "lo", "hi"};
+            t["str_slice"] = {"str", "start", "end"};
+            t["str_contains"] = {"str", "sub"};
+            t["str_replace"] = {"str", "old", "new"};
+            t["arr_get"] = {"arr", "idx"};
+            t["arr_set"] = {"arr", "idx", "val"};
+            t["map_put"] = {"map", "key", "val"};
+            t["madd"] = {"map", "key", "delta"};
+            t["sb_push"] = {"sb", "str"};
+            t["field_set"] = {"obj", "val"};
+            return t;
+        }();
+        auto it = table.find(op);
+        return it == table.end() ? nullptr : &it->second;
+    }
+
+    // Field that holds a list of operands
+    static const char* operand_list(const std::string& op) {
+        if (op == "call" || op == "str_concat" || op == "enum_new" || op == "struct_new" || op == "sb_fmt" || op == "fmt") return "args";
+        if (op == "tup_new" || op == "vec_lit" || op == "arr_fixed") return "items";
+        return nullptr;
+    }
+
+    // Can evaluating expr change something another expression reads (or the outside world)?
+    // `rebinds` is set when it assigns a variable. Operations not known to be pure count as effects.
+    bool has_effect(const JsonValue& expr, bool& rebinds) const {
+        if (expr.is_array()) {
+            bool e = false;
+            for (const auto& x : expr.as_array()) e = has_effect(x, rebinds) || e;
+            return e;
+        }
+        if (!expr.is_object()) return false;
+        bool e = false;
+        if (expr.has("op") && expr.get("op").is_string()) {
+            static const std::set<std::string> pure = {
+                "lit", "void_lit", "var", "let", "if", "seq", "match", "and", "or", "not", "cast", "abs", "sqrt", "sin", "cos",
+                "tan", "exp", "log", "floor", "ceil", "round", "bit_not", "popcnt", "clz", "to_int", "to_float", "tup_get",
+                "field_get", "len", "str_len", "arr_len", "bytes_len", "str_upper", "str_lower", "trim", "int_to_str",
+                "float_to_str", "scan_lines", "hash", "parse_int", "keys", "sb_str", "sbuf", "map_new", "set_new", "bytes_new",
+                "opt_some", "opt_none", "res_ok", "res_err"};
+            static const std::set<std::string> writes = {"arr_set", "vec_push", "heap_push", "map_put", "map_del", "madd",
+                "set_add", "set_del", "bytes_set", "sb_push", "sb_fmt", "write_text", "write_bytes"};
+            const std::string& op = expr.get("op").as_string();
+            if (op == "call") {
+                const auto& fns = prog_.get("functions").as_object();
+                auto def = fns.find(expr.get("fn").as_string());
+                e = def == fns.end() || (def->second.has("effects") && !def->second.get("effects").as_array().empty());
+                if (!e) {  // without !(mut) a function may still pop from its own containers, never from ours
+                    return has_effect(expr.get("args"), rebinds);
+                }
+            } else {
+                if (op == "set") rebinds = true;
+                e = writes.count(op) > 0 || (!pure.count(op) && !operand_fields(op) && !operand_list(op));
+            }
+        }
+        for (const auto& [k, v] : expr.as_object()) if (k != "op") e = has_effect(v, rebinds) || e;
+        return e;
+    }
+
+    // An operand whose value no effect of a sibling can change
+    static bool is_fixed(const JsonValue& e, bool rebinds) {
+        const std::string& op = e.get("op").as_string();
+        return op == "lit" || (op == "var" && !rebinds) || (op == "field_get" && is_fixed(e.get("obj"), rebinds));
+    }
+
     std::string gen_expr(const JsonValue& expr, const std::map<std::string, std::string>& env) {
+        const std::string& op = expr.get("op").as_string();
+        const auto* fields = operand_fields(op);
+        const char* list = fields ? nullptr : operand_list(op);
+        if (!fields && !(list && expr.has(list))) return gen_plain(expr, env);
+        std::vector<JsonValue> operands;
+        if (fields) for (const char* f : *fields) operands.push_back(expr.get(f));
+        else operands = expr.get(list).as_array();
+        bool rebinds = false;
+        size_t effects = 0, open = 0;
+        for (const auto& o : operands) effects += has_effect(o, rebinds);
+        if (effects == 0) return gen_plain(expr, env);
+        for (const auto& o : operands) { bool rb = false; open += !has_effect(o, rb) && !is_fixed(o, rebinds); }
+        if (effects + open < 2) return gen_plain(expr, env);
+
+        auto nenv = env;
+        std::string code = "([&]() { ";
+        for (auto& o : operands) {
+            if (o.get("op").as_string() == "lit") continue;
+            const std::string name = next_tmp("__ord");
+            code += "auto v_" + name + " = " + gen_expr(o, env) + "; ";
+            nenv[name] = infer_type(o, env);
+            JsonObject v;
+            v["op"] = JsonValue(std::string("var"));
+            v["name"] = JsonValue(name);
+            o = JsonValue(std::move(v));
+        }
+        JsonObject ordered = expr.as_object();
+        if (fields) for (size_t i = 0; i < operands.size(); ++i) ordered[(*fields)[i]] = operands[i];
+        else ordered[list] = JsonValue(JsonArray(operands.begin(), operands.end()));
+        return code + "return " + gen_plain(JsonValue(std::move(ordered)), nenv) + "; })()";
+    }
+
+    // For a value that the enclosing operation only reads: `at` gives a reference instead of a copy of the
+    // element. Safe because gen_expr binds operands to temporaries when a sibling has an effect.
+    std::string gen_read(const JsonValue& expr, const std::map<std::string, std::string>& env) {
+        bool rebinds = false;
+        if (expr.get("op").as_string() == "arr_get" && !has_effect(expr, rebinds)) {
+            const std::string at = infer_type(expr.get("arr"), env);
+            if (at != "StrView" && !is_compound_of(at, "Slice"))
+                return "ail_arr_ref(" + gen_read(expr.get("arr"), env) + ", " + gen_expr(expr.get("idx"), env) + ")";
+        }
+        return gen_expr(expr, env);
+    }
+
+    std::string gen_plain(const JsonValue& expr, const std::map<std::string, std::string>& env) {
         const std::string& op = expr.get("op").as_string();
         if (op == "lit") {
             const std::string t = resolve_t(expr.get("type").as_string());
@@ -407,15 +536,15 @@ class CppCodegen {
         }
         if (op == "len") {
             std::string t = infer_type(expr.get("arg"), env);
-            if (t == "Str") return "static_cast<int64_t>(" + gen_expr(expr.get("arg"), env) + ".size())";
-            if (t == "StrView" || is_compound_of(t, "Slice")) return "static_cast<int64_t>(" + gen_expr(expr.get("arg"), env) + ".len)";
-            return "static_cast<int64_t>(" + gen_expr(expr.get("arg"), env) + "->size())";
+            if (t == "Str") return "static_cast<int64_t>(" + gen_read(expr.get("arg"), env) + ".size())";
+            if (t == "StrView" || is_compound_of(t, "Slice")) return "static_cast<int64_t>(" + gen_read(expr.get("arg"), env) + ".len)";
+            return "static_cast<int64_t>(" + gen_read(expr.get("arg"), env) + "->size())";
         }
-        if (op == "str_len") return "static_cast<int64_t>(" + gen_expr(expr.get("arg"), env) + ".size())";
-        if (op == "str_upper") return "ail_upper(" + gen_expr(expr.get("arg"), env) + ")";
-        if (op == "str_lower") return "ail_lower(" + gen_expr(expr.get("arg"), env) + ")";
-        if (op == "trim") return "ail_trim(" + gen_expr(expr.get("arg"), env) + ")";
-        if (op == "str_slice") return "ail_slice(" + gen_expr(expr.get("str"), env) + ", " + gen_expr(expr.get("start"), env) + ", " + gen_expr(expr.get("end"), env) + ")";
+        if (op == "str_len") return "static_cast<int64_t>(" + gen_read(expr.get("arg"), env) + ".size())";
+        if (op == "str_upper") return "ail_upper(" + gen_read(expr.get("arg"), env) + ")";
+        if (op == "str_lower") return "ail_lower(" + gen_read(expr.get("arg"), env) + ")";
+        if (op == "trim") return "ail_trim(" + gen_read(expr.get("arg"), env) + ")";
+        if (op == "str_slice") return "ail_slice(" + gen_read(expr.get("str"), env) + ", " + gen_expr(expr.get("start"), env) + ", " + gen_expr(expr.get("end"), env) + ")";
         if (op == "str_contains") return "(" + gen_expr(expr.get("str"), env) + ".find(" + gen_expr(expr.get("sub"), env) + ") != std::string::npos)";
         if (op == "str_replace") return "ail_replace(" + gen_expr(expr.get("str"), env) + ", " + gen_expr(expr.get("old"), env) + ", " + gen_expr(expr.get("new"), env) + ")";
         if (op == "int_to_str") return "std::to_string(" + gen_expr(expr.get("arg"), env) + ")";
@@ -473,14 +602,14 @@ class CppCodegen {
         if (op == "heap_push") return "ail_heap_push(" + gen_expr(expr.get("vec"), env) + ", " + gen_expr(expr.get("val"), env) + ")";
         if (op == "heap_pop") return "ail_heap_pop(" + gen_expr(expr.get("arg"), env) + ")";
         if (op == "keys") return "ail_keys(" + gen_expr(expr.get("arg"), env) + ")";
-        if (op == "parse_int") return "ail_parse_int(" + gen_expr(expr.get("arg"), env) + ")";
+        if (op == "parse_int") return "ail_parse_int(" + gen_read(expr.get("arg"), env) + ")";
         if (op == "arr_get") {
             std::string at = infer_type(expr.get("arr"), env);
-            if (at == "StrView" || is_compound_of(at, "Slice")) return gen_expr(expr.get("arr"), env) + ".at(" + gen_expr(expr.get("idx"), env) + ")";
-            return "ail_arr_get(" + gen_expr(expr.get("arr"), env) + ", " + gen_expr(expr.get("idx"), env) + ")";
+            if (at == "StrView" || is_compound_of(at, "Slice")) return gen_read(expr.get("arr"), env) + ".at(" + gen_expr(expr.get("idx"), env) + ")";
+            return "ail_arr_get(" + gen_read(expr.get("arr"), env) + ", " + gen_expr(expr.get("idx"), env) + ")";
         }
-        if (op == "arr_set") return "ail_arr_set(" + gen_expr(expr.get("arr"), env) + ", " + gen_expr(expr.get("idx"), env) + ", " + gen_expr(expr.get("val"), env) + ")";
-        if (op == "arr_len") return "static_cast<int64_t>(" + gen_expr(expr.get("arg"), env) + "->size())";
+        if (op == "arr_set") return "ail_arr_set(" + gen_read(expr.get("arr"), env) + ", " + gen_expr(expr.get("idx"), env) + ", " + gen_expr(expr.get("val"), env) + ")";
+        if (op == "arr_len") return "static_cast<int64_t>(" + gen_read(expr.get("arg"), env) + "->size())";
         if (op == "slice_of") return "ail_slice_of(" + gen_expr(expr.get("src"), env) + ", " + gen_expr(expr.get("start"), env) + ", " + gen_expr(expr.get("end"), env) + ")";
         if (op == "strv") return "ail_strv(" + gen_expr(expr.get("src"), env) + ", " + gen_expr(expr.get("start"), env) + ", " + gen_expr(expr.get("end"), env) + ")";
         if (op == "struct_new") {
@@ -490,7 +619,7 @@ class CppCodegen {
             for (size_t i = 0; i < args.size(); ++i) { if (i > 0) s += ", "; s += gen_expr(args[i], env); }
             return s + "}";
         }
-        if (op == "field_get") return gen_expr(expr.get("obj"), env) + ".f_" + expr.get("field").as_string();
+        if (op == "field_get") return gen_read(expr.get("obj"), env) + ".f_" + expr.get("field").as_string();
         if (op == "field_set") {
             std::string tmp = next_tmp("__st");
             return "([&]() { auto " + tmp + " = " + gen_expr(expr.get("obj"), env) + "; " + tmp + ".f_" + expr.get("field").as_string() + " = " + gen_expr(expr.get("val"), env) + "; return " + tmp + "; })()";
@@ -585,8 +714,8 @@ class CppCodegen {
             return oss.str();
         }
         if (op == "map_new") return "std::make_shared<" + cpp_tree_type(infer_type(expr, env)) + ">()";
-        if (op == "map_get") return "ail_map_get(" + gen_expr(expr.get("map"), env) + ", " + gen_expr(expr.get("key"), env) + ")";
-        if (op == "map_has") return "(" + gen_expr(expr.get("map"), env) + "->count(" + gen_expr(expr.get("key"), env) + ") > 0)";
+        if (op == "map_get") return "ail_map_get(" + gen_read(expr.get("map"), env) + ", " + gen_read(expr.get("key"), env) + ")";
+        if (op == "map_has") return "(" + gen_read(expr.get("map"), env) + "->count(" + gen_read(expr.get("key"), env) + ") > 0)";
         if (op == "map_del") return "(" + gen_expr(expr.get("map"), env) + "->erase(" + gen_expr(expr.get("key"), env) + ") > 0)";
         if (op == "map_put") return "([&]() { (*" + gen_expr(expr.get("map"), env) + ")[" + gen_expr(expr.get("key"), env) + "] = " + gen_expr(expr.get("val"), env) + "; })()";
         if (op == "madd") return "([&]() { (*" + gen_expr(expr.get("map"), env) + ")[" + gen_expr(expr.get("key"), env) + "] += " + gen_expr(expr.get("delta"), env) + "; })()";
@@ -595,8 +724,8 @@ class CppCodegen {
         if (op == "set_has") return "(" + gen_expr(expr.get("set"), env) + "->count(" + gen_expr(expr.get("val"), env) + ") > 0)";
         if (op == "set_del") return "(" + gen_expr(expr.get("set"), env) + "->erase(" + gen_expr(expr.get("val"), env) + ") > 0)";
         if (op == "scan_lines") return "ail_scan_lines(" + gen_expr(expr.get("arg"), env) + ")";
-        if (op == "fields") return "ail_fields(" + gen_expr(expr.get("a"), env) + ", " + gen_expr(expr.get("b"), env) + ")";
-        if (op == "split") return "ail_split(" + gen_expr(expr.get("a"), env) + ", " + gen_expr(expr.get("b"), env) + ")";
+        if (op == "fields") return "ail_fields(" + gen_read(expr.get("a"), env) + ", " + gen_expr(expr.get("b"), env) + ")";
+        if (op == "split") return "ail_split(" + gen_read(expr.get("a"), env) + ", " + gen_expr(expr.get("b"), env) + ")";
         if (op == "join") return "ail_join(" + gen_expr(expr.get("a"), env) + ", " + gen_expr(expr.get("b"), env) + ")";
         if (op == "re_match") return "std::regex_search(" + gen_expr(expr.get("b"), env) + ", std::regex(" + gen_expr(expr.get("a"), env) + "))";
         if (op == "re_find") return "ail_re_find(" + gen_expr(expr.get("a"), env) + ", " + gen_expr(expr.get("b"), env) + ")";
@@ -1026,6 +1155,7 @@ public:
             << "template <typename T> inline std::shared_ptr<std::vector<T>> ail_vec_new(int64_t sz, T init) { if (sz < 0) throw std::runtime_error(\"Negative vec size\"); return std::make_shared<std::vector<T>>(static_cast<size_t>(sz), init); }\n"
             << "template <typename T> inline T ail_vec_pop(const std::shared_ptr<std::vector<T>>& v) { if (v->empty()) throw std::runtime_error(\"vec_pop empty\"); T x = std::move(v->back()); v->pop_back(); return x; }\n"
             << "template <typename C> inline auto ail_arr_get(const std::shared_ptr<C>& a, int64_t i) { if (i < 0 || static_cast<size_t>(i) >= a->size()) throw std::runtime_error(\"Array index OOB\"); return (*a)[static_cast<size_t>(i)]; }\n"
+            << "template <typename C> inline decltype(auto) ail_arr_ref(const std::shared_ptr<C>& a, int64_t i) { if (i < 0 || static_cast<size_t>(i) >= a->size()) throw std::runtime_error(\"Array index OOB\"); return static_cast<const C&>(*a)[static_cast<size_t>(i)]; }\n"
             << "template <typename C, typename V> inline void ail_arr_set(const std::shared_ptr<C>& a, int64_t i, V v) { if (i < 0 || static_cast<size_t>(i) >= a->size()) throw std::runtime_error(\"Array index OOB\"); (*a)[static_cast<size_t>(i)] = v; }\n"
             << "template <typename T> inline AilSlice<T> ail_slice_of(const std::shared_ptr<std::vector<T>>& v, int64_t s, int64_t e) { if (s < 0) s = 0; if (e < s) e = s; if (static_cast<size_t>(e) > v->size()) e = static_cast<int64_t>(v->size()); return AilSlice<T>{v, nullptr, static_cast<size_t>(s), static_cast<size_t>(e - s)}; }\n"
             << "inline AilSlice<char> ail_strv(const std::string& s, int64_t st, int64_t en) { if (st < 0) st = 0; if (en < st) en = st; if (static_cast<size_t>(en) > s.size()) en = static_cast<int64_t>(s.size()); return AilSlice<char>{nullptr, std::make_shared<std::string>(s), static_cast<size_t>(st), static_cast<size_t>(en - st)}; }\n"
@@ -1048,7 +1178,8 @@ public:
             << "inline std::string ail_from_cstr(const char* p) { return p ? std::string(p) : std::string(); }\n"
             << "inline bool ail_print(const std::string& s) { std::cout << s << \"\\n\"; return true; }\n"
             << "inline std::shared_ptr<std::vector<std::string>> ail_scan_lines(const std::string& s) { auto r = std::make_shared<std::vector<std::string>>(); size_t st=0; while(st<=s.size()){size_t p=s.find('\\n',st); if(p==std::string::npos){if(st<s.size()){auto l=s.substr(st);if(!l.empty()&&l.back()=='\\r')l.pop_back();r->push_back(std::move(l));}break;} auto l=s.substr(st,p-st);if(!l.empty()&&l.back()=='\\r')l.pop_back();r->push_back(std::move(l));st=p+1;} return r; }\n"
-            << "inline std::shared_ptr<std::vector<std::string>> ail_fields(const std::string& s, const std::string& sep) { auto r = std::make_shared<std::vector<std::string>>(); if(sep.empty()){std::istringstream iss(s);std::string t;while(iss>>t)r->push_back(std::move(t));}else{size_t st=0;while(true){size_t p=s.find(sep,st);if(p==std::string::npos){r->push_back(s.substr(st));break;}r->push_back(s.substr(st,p-st));st=p+sep.size();}} return r; }\n"
+            << "inline bool ail_is_space(char c) { return c==' '||(c>='\\t'&&c<='\\r'); }\n"
+            << "inline std::shared_ptr<std::vector<std::string>> ail_fields(const std::string& s, const std::string& sep) { auto r = std::make_shared<std::vector<std::string>>(); const char* b=s.data(); const size_t n=s.size(); if(sep.empty()){for(size_t i=0;i<n;){while(i<n&&ail_is_space(b[i]))++i;size_t st=i;while(i<n&&!ail_is_space(b[i]))++i;if(i>st)r->emplace_back(b+st,i-st);}return r;} if(sep.size()==1){const char c=sep[0];r->reserve(1+std::count(s.begin(),s.end(),c));size_t st=0;for(size_t i=0;i<n;++i)if(b[i]==c){r->emplace_back(b+st,i-st);st=i+1;}r->emplace_back(b+st,n-st);return r;} size_t st=0;while(true){size_t p=s.find(sep,st);if(p==std::string::npos){r->emplace_back(b+st,n-st);break;}r->emplace_back(b+st,p-st);st=p+sep.size();} return r; }\n"
             << "inline std::shared_ptr<std::vector<std::string>> ail_split(const std::string& s, const std::string& sep) { if (sep.empty()) throw std::runtime_error(\"split: empty separator (use fields for whitespace)\"); return ail_fields(s, sep); }\n"
             << "inline std::string ail_join(const std::shared_ptr<std::vector<std::string>>& v, const std::string& sep) { std::string o; for(size_t i=0;i<v->size();++i){if(i>0)o+=sep;o+=(*v)[i];} return o; }\n"
             << "inline std::optional<std::string> ail_re_find(const std::string& pat, const std::string& s) { std::smatch m; if (std::regex_search(s, m, std::regex(pat))) return m[0].str(); return std::nullopt; }\n"
@@ -1116,7 +1247,7 @@ public:
                 }
             }
             out << ") {\n"
-                << "    if (__depth > 200) throw std::runtime_error(\"Recursion limit exceeded\");\n";
+                << "    if (__depth > " << TERSEL_MAX_DEPTH << ") throw std::runtime_error(\"Recursion limit exceeded\");\n";
             if (def.has("pre")) {
                 for (const auto& pr : def.get("pre").as_array())
                     out << "    if (!(" << gen_expr(pr, env) << ")) throw std::runtime_error(\"Precondition failed in " << name << "\");\n";
@@ -1142,7 +1273,7 @@ public:
         }
 
         std::map<std::string, std::string> empty_env;
-        out << "int main() {\n    try {\n        int __depth = 0;\n";
+        out << "static int program_main(int, char**) {\n    try {\n        int __depth = 0;\n";
         if (prog_.has("tests")) {
             for (const auto& tc : prog_.get("tests").as_array()) {
                 std::string fn_name = tc.get("call").as_string();
@@ -1189,7 +1320,11 @@ public:
                     << "        std::cout << \"[AOT RUN] " << entry << "() => \"; ail_print_any(std::cout, res); std::cout << \"\\n\";\n";
             }
         }
-        out << "        return 0;\n    } catch (const std::exception& e) {\n        std::cerr << \"[ERROR] \" << e.what() << \"\\n\";\n        return 1;\n    }\n}\n";
+        out << "        return 0;\n    } catch (const std::exception& e) {\n        std::cerr << \"[ERROR] \" << e.what() << \"\\n\";\n        return 1;\n    }\n}\n"
+#ifndef _WIN32
+            << "#include <pthread.h>\n"
+#endif
+            << big_stack_src << "\nint main(int argc, char** argv) { return run_on_big_stack(program_main, argc, argv); }\n";
         return out.str();
     }
 };

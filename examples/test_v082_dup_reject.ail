@@ -1,0 +1,5 @@
+; two functions of one name in a module: an error, not the last one winning
+(mod test_v082_dup_reject
+  (fn f () i64 1)
+  (fn f () i64 2)
+  (test t (f) 1))

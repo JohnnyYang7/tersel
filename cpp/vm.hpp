@@ -2,6 +2,7 @@
 // AILang v0.4: Bytecode Compiler & Deterministic Stack VM (VMVal 16 bytes)
 
 #include "ast.hpp"
+#include "big_stack.hpp"
 #include <algorithm>
 #include <cmath>
 #include <fstream>
@@ -134,19 +135,36 @@ struct SumSlot { int32_t tag = 0; std::vector<VMVal> val; uint32_t rc = 0; };
 struct SliceSlot { uint32_t target_id = 0; VTag target_tag = VTag::IntArr; size_t start = 0; size_t len = 0; uint32_t rc = 0; };
 struct BytesSlot { std::vector<uint8_t> val; uint32_t rc = 0; };
 
+// A growing array whose elements never move, so a reference to one slot stays valid while others are
+// allocated (std::vector would leave it dangling when it reallocates).
+template <typename SlotT>
+class SlotHeap {
+    static constexpr size_t BITS = 9, CHUNK = size_t(1) << BITS;
+    std::vector<std::unique_ptr<SlotT[]>> chunks_;
+    size_t size_ = 0;
+public:
+    size_t size() const { return size_; }
+    SlotT& operator[](size_t i) { return chunks_[i >> BITS][i & (CHUNK - 1)]; }
+    const SlotT& operator[](size_t i) const { return chunks_[i >> BITS][i & (CHUNK - 1)]; }
+    void push_back(SlotT&& s) {
+        if (size_ == chunks_.size() * CHUNK) chunks_.push_back(std::make_unique<SlotT[]>(CHUNK));
+        (*this)[size_++] = std::move(s);
+    }
+};
+
 class BytecodeVM {
     friend struct VMLess;
     const JsonValue& prog_;
     std::vector<VMVal> constants_;
-    std::vector<StrSlot> str_heap_;
-    std::vector<ArrSlot> arr_heap_;
-    std::vector<VecSlot> vec_heap_;
-    std::vector<MapSlot> map_heap_;
-    std::vector<SetSlot> set_heap_;
-    std::vector<ObjSlot> obj_heap_;
-    std::vector<SumSlot> sum_heap_;
-    std::vector<SliceSlot> slice_heap_;
-    std::vector<BytesSlot> bytes_heap_;
+    SlotHeap<StrSlot> str_heap_;
+    SlotHeap<ArrSlot> arr_heap_;
+    SlotHeap<VecSlot> vec_heap_;
+    SlotHeap<MapSlot> map_heap_;
+    SlotHeap<SetSlot> set_heap_;
+    SlotHeap<ObjSlot> obj_heap_;
+    SlotHeap<SumSlot> sum_heap_;
+    SlotHeap<SliceSlot> slice_heap_;
+    SlotHeap<BytesSlot> bytes_heap_;
 
     std::vector<uint32_t> free_strs_, free_arrs_, free_vecs_, free_maps_, free_sets_, free_objs_, free_sums_, free_slices_, free_bytes_;
     size_t live_strs_ = 0, peak_strs_ = 0, alloc_str_cnt_ = 0, free_str_cnt_ = 0;
@@ -162,7 +180,7 @@ class BytecodeVM {
     std::map<std::string, std::vector<std::pair<std::string, std::string>>> struct_fields_;
     std::map<std::string, std::vector<std::pair<std::string, std::vector<std::string>>>> enum_variants_;
     std::vector<VMVal> stack_;
-    static constexpr int MAX_DEPTH = 200;
+    static constexpr int MAX_DEPTH = TERSEL_MAX_DEPTH;
     static constexpr uint32_t PINNED_RC = UINT32_MAX;
 
     std::string resolve_t(const std::string& raw, int depth = 0) const {
@@ -221,7 +239,7 @@ class BytecodeVM {
     }
 
     template <typename SlotT, typename... Args>
-    uint32_t alloc_ext(std::vector<SlotT>& heap, std::vector<uint32_t>& freelist, Args&&... args) {
+    uint32_t alloc_ext(SlotHeap<SlotT>& heap, std::vector<uint32_t>& freelist, Args&&... args) {
         uint32_t id;
         if (!freelist.empty()) {
             id = freelist.back();
@@ -238,7 +256,13 @@ class BytecodeVM {
         return id;
     }
 
-    inline void retain(VMVal v) {
+    static bool is_scalar(VTag t) { return t == VTag::Int || t == VTag::Float || t == VTag::Bool || t == VTag::Void; }
+
+    // Every instruction that moves a value goes through these two, so the scalar case stays inline
+    inline void retain(VMVal v) { if (!is_scalar(v.tag)) retain_ref(v); }
+    inline void release(VMVal v) { if (!is_scalar(v.tag)) release_ref(v); }
+
+    [[gnu::noinline]] void retain_ref(VMVal v) {
         switch (v.tag) {
             case VTag::Str:
             case VTag::StrBuf:
@@ -258,7 +282,7 @@ class BytecodeVM {
         }
     }
 
-    inline void release(VMVal v) {
+    [[gnu::noinline]] void release_ref(VMVal v) {
         switch (v.tag) {
             case VTag::Str:
             case VTag::StrBuf: {
@@ -1522,7 +1546,7 @@ class BytecodeVM {
         }
     };
 
-    static void append_vmval_to_buf(std::string& dst, VMVal v, uint32_t pad_width, const std::vector<StrSlot>& str_heap) {
+    static void append_vmval_to_buf(std::string& dst, VMVal v, uint32_t pad_width, const SlotHeap<StrSlot>& str_heap) {
         if (pad_width > 0 && v.tag == VTag::Int) {
             std::string num = std::to_string(v.i);
             if (v.i >= 0 && num.size() < pad_width) {
