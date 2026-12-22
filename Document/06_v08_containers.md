@@ -57,7 +57,20 @@ Reference solutions (approximate tokens, whitespace excluded; all pass 13/13 cas
 | topological_sort | 182 | 221 | 207 | -6% |
 | **total** | **798** | **1443** | **872** | **-40%** |
 
-These are hand-written, and the five tasks were chosen because they need containers. Some of the gain is simply better code: the old `lru_cache` solution did not use `Map` although it could have. They show what is possible, not what an LLM will write; that needs a repairbench run.
+These are hand-written, and the five tasks were chosen because they need containers. Some of the gain is simply better code: the old `lru_cache` solution did not use `Map` although it could have. They show what is possible, not what an LLM writes.
+
+repairbench measures that: 11 tasks × 5 trials, v0.7.3 and v0.8.0 run at the same time with their own SPEC in the prompt. Differences are averaged per task, ± standard error.
+
+| Model | Metric | v0.7.3 | v0.8.0 | difference |
+|---|---|---|---|---|
+| Claude Haiku | finished code (tokens) | 286 | 266 | -20 ± 8 |
+| | total output (tokens) | 2544 | 2652 | +108 ± 203 |
+| | first-try passes | 49/55 | 44/55 | -0.09 ± 0.06 |
+| Claude Sonnet | finished code (tokens) | 251 | 226 | -26 ± 7 |
+| | total output (tokens) | 1035 | 971 | -65 ± 42 |
+| | first-try passes | 54/55 | 52/55 | -0.04 ± 0.03 |
+
+All 220 trials ended correct. So the code got shorter, but the cost of producing it did not clearly change, and the 40% of the hand-written solutions was not reached. `parse_int` was used in all 10 `eval_rpn_tokens` trials, which became much shorter (Sonnet 366 → 203). The heap was used in 9 of 10 `dijkstra_shortest` trials without shortening them: models kept their usual long version around it. No failure was traced to the new built-ins; 7 of the 14 first-try failures were unbalanced parentheses. Two were `guard` conditions written the wrong way round; SPEC did not say which way it goes, and it does now (changed after this run).
 
 ## 5. Alternatives not taken
 

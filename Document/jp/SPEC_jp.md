@@ -41,7 +41,7 @@ Tersel（初期試作名：AILang）は、AI エージェントのために設�
 ### 束縛とフラットブロック
 - `(do stmt1 stmt2 ... last_expr)` — フラット逐次ブロック
 - `(val name expr)` / `(var name expr)` — `do` ブロック内のローカル束縛（`(let name val body)` も互換）
-- `(guard cond fallback)` — `do` ブロック内の早期フォールバック
+- `(guard cond fallback)` — `do` の中で、`cond` が成り立てば続け、成り立たなければ関数から `fallback` を返す
 - `(= name expr)` — 変数再代入（`set`）
 - `(+= x v)`, `(-= x v)`, `(*= x v)`, `(/= x v)`, `(%= x v)` — 数値複合代入
 - `(&= x v)`, `(|= x v)`, `(^= x v)` — 整数ビット複合代入

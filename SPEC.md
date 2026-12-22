@@ -41,7 +41,7 @@ Source files use `.tsl` (with `.ail` and `.compact.ail` supported for backward c
 ### Bindings & Flat Blocks
 - `(do stmt1 stmt2 ... last_expr)` — flat sequential block
 - `(val name expr)` / `(var name expr)` — local binding inside `do` (or `(let name val body)`)
-- `(guard cond fallback)` — early fallback inside `do`
+- `(guard cond fallback)` — inside `do`: go on if `cond` holds, otherwise return `fallback` from the function
 - `(= name expr)` — variable reassignment (`set`)
 - `(+= x v)`, `(-= x v)`, `(*= x v)`, `(/= x v)`, `(%= x v)` — numeric compound assignments
 - `(&= x v)`, `(|= x v)`, `(^= x v)` — integer bitwise compound assignments

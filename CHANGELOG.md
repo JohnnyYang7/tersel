@@ -9,7 +9,9 @@ Prebuilt binaries are attached to [GitHub Releases](https://github.com/JohnnyYan
 
 ## [0.8.0] - 2026-12-22
 
-Standard containers. On five repairbench tasks, reference solutions rewritten with the new built-ins are 40% shorter in total (1443 → 872 approximate tokens; hand-written, so part of the gain is rewriting). Design notes: [Document/06_v08_containers.md](Document/06_v08_containers.md).
+Standard containers, and one meaning for them in the VM and AOT.
+
+repairbench (11 tasks, 5 trials, n=55 per cell, v0.7.3 → v0.8.0 run side by side): finished code is shorter, by 20 ± 8 approximate tokens with Claude Haiku (286 → 266) and 26 ± 7 with Claude Sonnet (251 → 226). Total output tokens (2544 → 2652 and 1035 → 971) and first-try passes (49 → 44 and 54 → 52 of 55) did not change beyond noise. All 220 trials ended correct. Design notes: [Document/06_v08_containers.md](Document/06_v08_containers.md).
 
 ### Added
 - **Ordered types**: `<` `<=` `>` `>=` and `sort` now work on `str`, `bool`, and `Tuple` / `Opt` / `struct` / `enum` made of ordered types, with one documented total order (`f64` keys: `-0.0` equals `0.0`, NaN last).
@@ -31,6 +33,7 @@ Standard containers. On five repairbench tasks, reference solutions rewritten wi
 - AOT: `==` on `Vec` / `Map` / `Set` compared addresses, and nested containers in embedded tests did too.
 - AOT: struct keys did not compile; a struct holding a struct or enum that sorts after it by name did not compile.
 - `(test t (== (f) 1) true)` reported `map::at`; the message now says what form a test takes.
+- SPEC now says which way `(guard cond fallback)` goes: it returns `fallback` when `cond` is false.
 - `tersel fmt` prints the shortest `f64` literal that reads back exactly (`0.1`, not `0.10000000000000001`).
 
 ## [0.7.3] - 2026-12-04
