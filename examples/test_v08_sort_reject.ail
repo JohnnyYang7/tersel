@@ -1,0 +1,5 @@
+(mod r
+  (fn f () void
+    (do
+      (var v (vec_lit (Vec i64)))
+      (sort v))))

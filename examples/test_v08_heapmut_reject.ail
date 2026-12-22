@@ -1,0 +1,3 @@
+(mod r
+  (fn f ((h (Vec i64))) void
+    (heap_push h 1)))

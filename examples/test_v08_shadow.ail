@@ -1,0 +1,12 @@
+(mod test_v08_shadow
+  (fn parse_int ((s str)) i64
+    (len s))
+
+  (fn keys ((n i64)) i64
+    (if (<= n 0) 0 (+ n (keys (- n 1)))))
+
+  (fn both () i64
+    (+ (keys 4) (parse_int "x")))
+
+  (test t_shadow (both) 11)
+  (entry both))

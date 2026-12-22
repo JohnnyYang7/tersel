@@ -7,6 +7,32 @@ Versions before 1.0 may change the language between minor versions. Full details
 
 Prebuilt binaries are attached to [GitHub Releases](https://github.com/JohnnyYang7/tersel/releases) from v0.7.3 on.
 
+## [0.8.0] - 2026-12-22
+
+Standard containers. On five repairbench tasks, reference solutions rewritten with the new built-ins are 40% shorter in total (1443 → 872 approximate tokens; hand-written, so part of the gain is rewriting). Design notes: [Document/06_v08_containers.md](Document/06_v08_containers.md).
+
+### Added
+- **Ordered types**: `<` `<=` `>` `>=` and `sort` now work on `str`, `bool`, and `Tuple` / `Opt` / `struct` / `enum` made of ordered types, with one documented total order (`f64` keys: `-0.0` equals `0.0`, NaN last).
+- `heap_push` / `heap_pop`: a binary min-heap on a plain `(Vec T)`.
+- `(sort_by v (lam (x) key))` or `(sort_by v fn)`: stable sort by a pure key, computed once per element.
+- `(keys m)`: the keys of a `Map` or elements of a `Set`, ascending. There was no way to list a `Map` before.
+- `(parse_int s)` → `(Opt i64)`.
+
+### Changed
+- `Map` keys and `Set` elements must be ordered types; anything else is now a `check` error. Such programs already failed to compile, or compared by address, in `tersel build`.
+- `Map` / `Set` in the VM are balanced trees instead of linear scans: 20,000 inserts plus 20,000 lookups went from 13.3 s to 0.2 s on a busy machine.
+- `==` on composites containing `f64` is exact in the VM, as in AOT. The 1e-9 tolerance now applies only to embedded `test` cases, at any depth, in both.
+- A function defined in a module wins over a built-in of the same name, so existing programs that define `parse_int` or `keys` keep working. (Calling such a function from *another* module through `use` now reaches the built-in; rename it.)
+- `split` with an empty separator is a runtime error. The VM returned an empty `Vec` and AOT split on whitespace; use `fields` for whitespace.
+
+### Fixed
+- VM: `sort` on a `Vec` of tuples, structs or enums ordered elements by internal ids.
+- VM: `f64` `Map` keys closer than 1e-9 were merged.
+- AOT: `==` on `Vec` / `Map` / `Set` compared addresses, and nested containers in embedded tests did too.
+- AOT: struct keys did not compile; a struct holding a struct or enum that sorts after it by name did not compile.
+- `(test t (== (f) 1) true)` reported `map::at`; the message now says what form a test takes.
+- `tersel fmt` prints the shortest `f64` literal that reads back exactly (`0.1`, not `0.10000000000000001`).
+
 ## [0.7.3] - 2026-12-04
 
 ### Added
@@ -77,6 +103,7 @@ First public release.
 - Bytecode VM with a 16-byte `VMVal` and deterministic reference counting (`leaked=0`), and a C++17 AOT compiler (`tersel build`).
 - `StrBuf` / `fmt`, `tersel fmt`.
 
+[0.8.0]: https://github.com/JohnnyYang7/tersel/compare/v0.7.3...v0.8.0
 [0.7.3]: https://github.com/JohnnyYang7/tersel/compare/v0.7.2...v0.7.3
 [0.7.2]: https://github.com/JohnnyYang7/tersel/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/JohnnyYang7/tersel/compare/v0.7.0...v0.7.1

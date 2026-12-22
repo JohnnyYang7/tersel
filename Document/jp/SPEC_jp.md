@@ -1,6 +1,6 @@
 # Tersel 言語仕様書
 
-対象: v0.7.3
+対象: v0.8.0
 
 [English](../../SPEC.md) | 日本語
 
@@ -63,7 +63,9 @@ Tersel（初期試作名：AILang）は、AI エージェントのために設�
 - **複合データ型** *(since v0.5)*: `(type Alias Target)`, `(struct Name (field Type)...)` + `make` / `.` / `with`（`rc == 1` 時 CoW）, `(enum Name (Variant T...)...)` + `Enum::Variant`, `(Tuple T...)` (`tup`, `tup_get`)
 - **配列（`IntArr`）**: `(vec size init)` (`arr_new`), `(at arr idx)` (`arr_get`), `(put arr idx val)` (`arr_set`), `(len arr)` (`arr_len`)
 - **コンテナ・ゼロコピービュー** *(since v0.5)*: `(Vec T)` (`vec_new`, `vec_lit`, `vec_push`, `vec_pop`), `(Arr T N)` (`arr_fixed`), `(Slice T)` (`slice_of`), `strv`
-- **連想コンテナ** *(since v0.5)*: `(Map K V)` (`map_new`, `map_get`, `map_put`, `map_has`, `map_del`, `madd`), `(Set T)` (`set_new`, `set_add`, `set_has`, `set_del`)
+- **連想コンテナ** *(since v0.5)*: `(Map K V)` (`map_new`, `map_get`, `map_put`, `map_has`, `map_del`, `madd`), `(Set T)` (`set_new`, `set_add`, `set_has`, `set_del`), `keys`
+- **順序のある型** *(since v0.8)*: 数値・`str`・`bool` と、それだけでできた `Tuple` / `Opt` / `struct` / `enum`。左のフィールドから順に比べ、`enum` は宣言順、`none` < `(some x)`。`<` `<=` `>` `>=`・`sort`・`sort_by` のキー・ヒープ・`Map` のキー・`Set` の要素に使えるのは順序のある型だけ。
+  - キーや複合型の中の `f64` は全順序になる。`-0.0` は `0.0` と等しく、NaN は最後に並び、NaN どうしは等しい。`f64` どうしの演算子は IEEE のまま。
 - **エラー処理と網羅的マッチ** *(since v0.5)*: `(Opt T)` (`some`, `none`), `(Res T E)` (`ok`, `err`), `(? expr)`, `(match target (pat (when guard)? body)...)`（静的網羅性検査付き）
 - **単相化ジェネリクス** *(since v0.6)*: `(fn name (type_params T...) ...)`, `(struct Name (type_params T...) ...)`, `(call_t fn (T...) args...)`
 
@@ -78,8 +80,8 @@ Tersel（初期試作名：AILang）は、AI エージェントのために設�
 - **ラッピング・ビット・数学演算** *(since v0.5)*: `+%`, `-%`, `*%`, `divmod`, `popcnt`, `clz`, `clamp`, `sin`, `cos`, `tan`, `exp`, `log`, `floor`, `ceil`, `round`
 
 ### 比較・論理・I/O
-- `==`, `!=`（`void` 以外の同一型 -> `bool`）
-- `<`, `<=`, `>`, `>=`（同一数値型 -> `bool`）
+- `==`, `!=`（`void` 以外の同一型 -> `bool`）：コンテナの中身まで値で厳密に比べる
+- `<`, `<=`, `>`, `>=`（同一の順序のある型 -> `bool`）
 - `and`, `or`（可変長：2 個以上の `bool` 引数、右結合・短絡評価）, `not`
   - **`and` / `or` の可変長化** *(since v0.7.2)*: `(and a b c ...)` および `(or a b c ...)` が 2 個以上の `bool` 引数を受理（パーサが右結合に展開し、`tersel fmt` はフラットな形に正規化）。
 - `(print str)` — `!(io)` エフェクトが必須
@@ -94,7 +96,7 @@ Tersel（初期試作名：AILang）は、AI エージェントのために設�
 - `(cat s1 s2 ...)`, `(slice s start end)`, `(str_contains s sub)`, `(str_replace s old new)`, `(str_upper s)`, `(str_lower s)`, `(int_to_str n)`, `(float_to_str x)`
 
 ### テキスト・正規表現・バイナリ操作 *(since v0.6)*
-- `scan_lines`, `fields`, `split`, `join`, `trim`, `re_match`, `re_find`, `re_sub`, `bytes` (`bytes_new`, `bytes_len`, `bytes_get`, `bytes_set`, `pack`, `unpack`), `hash`, `sort`
+- `scan_lines`, `fields`, `split`, `join`, `trim`, `re_match`, `re_find`, `re_sub`, `bytes` (`bytes_new`, `bytes_len`, `bytes_get`, `bytes_set`, `pack`, `unpack`), `hash`, `sort`, `sort_by`, `parse_int`
 
 ### ストリーム融合パイプライン *(since v0.6)*
 - `(|> src (filter ...) (map ...) (take n) (sum | count | fold | any | all | collect | each))` — コンパイル時に中間配列ゼロの単一ループへ融合
@@ -102,7 +104,7 @@ Tersel（初期試作名：AILang）は、AI エージェントのために設�
 ## 5. エフェクトと検証
 
 - **厳格な `!(mut)` エフェクト分離** *(since v0.7)*:
-  - 破壊的コンテナ操作（`put`, `vec_push`, `vec_pop`, `sb_push`, `sb_fmt`, `map_put`, `map_del`, `madd`, `set_add`, `set_del`, `bytes_set`, `sort`）は、対象が関数内で新規生成されたローカルコンテナ（`vec`, `vec_new`, `vec_lit`, `arr_fixed`, `sbuf`, `map_new`, `set_new`, `bytes_new`, `pack`, `scan_lines`, `fields`, `split`）であることが静的に証明できない限り `!(mut)` エフェクトを必須とする。
+  - 破壊的コンテナ操作（`put`, `vec_push`, `vec_pop`, `sb_push`, `sb_fmt`, `map_put`, `map_del`, `madd`, `set_add`, `set_del`, `bytes_set`, `sort`, `sort_by`, `heap_push`, `heap_pop`）は、対象が関数内で新規生成されたローカルコンテナ（`vec`, `vec_new`, `vec_lit`, `arr_fixed`, `sbuf`, `map_new`, `set_new`, `bytes_new`, `pack`, `scan_lines`, `fields`, `split`, `keys`）であることが静的に証明できない限り `!(mut)` エフェクトを必須とする。
   - `!(mut)` 関数を呼び出す際、参照コンテナ引数がすべてローカル新規生成であれば呼び出し元に `!(mut)` を要求しない。
 - **後始末・検証・局所パッチ** *(since v0.5)*: `(defer expr)`, `(prop name ((x Type)...) body)`, `tersel patch <file> <fn> <patch>`
 
@@ -143,6 +145,8 @@ tersel patch <file> <fn> <patch>
 - **空の `Vec`**: 必ず要素型を指定する（例: `(vec_lit i64)`, `(vec_lit str)`）。
 - **`do` ブロック**: 文を順に評価し、**最後の式**の値を返す。
 - **`test` 式**: `(test name (solve arg...) expected)` は直接値比較を行うため `(== ...)` で包まない。
+- **名前**: モジュール内で定義した関数は、同名の組み込みより優先される *(since v0.8)*。
+- **`Map` / `Set` の列挙**: `(|> (keys m) (each (lam (k) ...)))`。キーの昇順。
 
 ### コンテナ（`Vec`, `Map`, `Set`）
 | 関数 | シグネチャ | 備考 |
@@ -154,7 +158,10 @@ tersel patch <file> <fn> <patch>
 | `at` | `(at v:(Vec T) idx:i64) -> T` | 境界検査付き読み取り |
 | `put` | `(put v:(Vec T) idx:i64 val:T) -> void` | インプレース更新（戻り値 `void`） |
 | `len` | `(len x) -> i64` | `Vec`, `str`, `sbuf`, `IntArr` に対応 |
-| `sort` | `(sort v:(Vec T)) -> void` | インプレース昇順ソート |
+| `sort` | `(sort v:(Vec T)) -> void` | インプレース昇順ソート。`T` は順序のある型 |
+| `sort_by` | `(sort_by v:(Vec T) (lam (x) key)) -> void` | 純粋なキーによる安定な昇順ソート。キーは要素ごとに 1 回だけ計算。関数名も渡せる。降順は `(- 0 key)` |
+| `heap_push` | `(heap_push h:(Vec T) x:T) -> void` | `h` は普通の `Vec` 上の最小ヒープで、最小は `(at h 0)`。優先度付きキューは `(heap_push h (tup cost item))` |
+| `heap_pop` | `(heap_pop h:(Vec T)) -> T` | 最小の要素を取り出す。空・整列済み・`heap_push` で作った `Vec` にだけ使う（それ以外は取り出す順が不定） |
 | `map_new` | `(map_new K V) -> (Map K V)` | 空マップ生成 |
 | `map_put` | `(map_put m:(Map K V) k:K v:V) -> void` | 挿入または上書き |
 | `map_get` | `(map_get m:(Map K V) k:K) -> (Opt V)` | `(some v)` または `none` を返す |
@@ -165,6 +172,7 @@ tersel patch <file> <fn> <patch>
 | `set_add` | `(set_add s:(Set T) x:T) -> void` | 要素追加 |
 | `set_has` | `(set_has s:(Set T) x:T) -> bool` | 要素存在確認 |
 | `set_del` | `(set_del s:(Set T) x:T) -> bool` | 要素削除 |
+| `keys` | `(keys m:(Map K V)) -> (Vec K)` | キー（`Set` なら要素）を昇順に並べた新しい `Vec` |
 
 ### 文字列と `StrBuf`
 | 関数 | シグネチャ | 備考 |
@@ -173,9 +181,10 @@ tersel patch <file> <fn> <patch>
 | `slice` | `(slice s:str start:i64 end:i64) -> str` | 部分文字列 `[start, end)` |
 | `str_contains` / `str_replace` | `(str_contains s sub) -> bool`, `(str_replace s old new) -> str` | 部分一致 / 全置換 |
 | `str_upper` / `str_lower` / `trim` | `(op s:str) -> str` | 大文字・小文字・前後空白除去 |
-| `split` / `fields` | `(split s delim) -> (Vec str)`, `(fields s sep) -> (Vec str)` | `fields` に `""` 指定で空白分割 |
+| `split` / `fields` | `(split s delim) -> (Vec str)`, `(fields s sep) -> (Vec str)` | `fields` に `""` 指定で空白分割。`split` に `""` はエラー |
 | `join` / `scan_lines` | `(join xs:(Vec str) sep) -> str`, `(scan_lines s) -> (Vec str)` | 結合 / 行分割 |
 | `int_to_str` / `float_to_str` | `(int_to_str n:i64) -> str` | 数値を文字列化 |
+| `parse_int` | `(parse_int s:str) -> (Opt i64)` | 文字列全体が `-?[0-9]+` で `i64` に収まるときだけ `some`、他は `none` |
 | `fmt` | `(fmt "pat {}" args...) -> str` | `{}` または `{:0Nd}` / `%0Nd` |
 | `sbuf` / `sb_push` / `sb_fmt` / `sb_str` | `(sbuf)->sbuf`, `(sb_push sb s)->void`, `(sb_str sb)->str` | 高速文字列ビルダー |
 

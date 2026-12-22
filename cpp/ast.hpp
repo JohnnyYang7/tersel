@@ -2,7 +2,10 @@
 // Tersel v0.5–v0.7: AST types, errors, and canonical type helpers
 
 #include <cctype>
+#include <charconv>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <map>
 #include <set>
 #include <stdexcept>
@@ -12,7 +15,7 @@
 
 // Single source of truth for the Tersel release version (CLI `--version`, AOT header).
 // Release builds may add the commit: -DTERSEL_GIT_REV=\"abc1234\"
-#define TERSEL_VERSION "0.7.3"
+#define TERSEL_VERSION "0.8.0"
 
 namespace ailang {
 
@@ -182,6 +185,36 @@ inline std::vector<std::string> compound_args(const std::string& t) {
     if (parts.size() <= 1) return {};
     parts.erase(parts.begin());
     return parts;
+}
+
+// v0.8: types with a total order (usable with < <= > >=, sort, heaps, and as Map/Set keys).
+// `parts(t, out)` lists the field/payload types of struct or enum `t`; it returns false for any other type.
+template <typename PartsFn>
+inline bool is_ordered_type(const std::string& t, const PartsFn& parts, int depth = 0) {
+    if (is_numeric_type(t) || t == "Str" || t == "Bool") return true;
+    if (depth > 32) return false;  // by-value recursion: rejected by the AOT backend anyway
+    std::vector<std::string> sub;
+    if (is_compound_of(t, "Tuple") || is_compound_of(t, "Opt")) sub = compound_args(t);
+    else if (!parts(t, sub)) return false;
+    for (const auto& x : sub) if (!is_ordered_type(x, parts, depth + 1)) return false;
+    return true;
+}
+
+// v0.8: shortest decimal text that reads back as exactly the same f64 (0.1, not 0.10000000000000001)
+inline std::string shortest_float_text(double v) {
+    char buf[40];
+    for (int prec = 6; prec <= 17; ++prec) {
+        std::snprintf(buf, sizeof buf, "%.*g", prec, v);
+        if (std::strtod(buf, nullptr) == v) break;
+    }
+    return buf;
+}
+
+// v0.8: whole-string decimal i64 (`-?[0-9]+`); false on empty input, other characters, or overflow
+inline bool parse_int_text(const std::string& s, int64_t& out) {
+    const char* e = s.data() + s.size();
+    auto r = std::from_chars(s.data(), e, out);
+    return r.ec == std::errc() && r.ptr == e;
 }
 
 inline int64_t wrap_int_to_type(int64_t v, const std::string& t) {

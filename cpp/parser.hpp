@@ -11,6 +11,9 @@
 
 namespace ailang {
 
+// Loop variable of `(sort_by v fn_name)`, the shorthand for `(sort_by v (lam (x) (fn_name x)))`
+inline constexpr const char* kSortByFnVar = "__sk";
+
 class JsonParser {
     const std::string& src_;
     size_t pos_ = 0;
@@ -731,6 +734,9 @@ class SExprParser {
         std::string op = map_op_alias(node.items[0].text);
         JsonObject obj;
 
+        // v0.8: a function defined in this module wins over a built-in of the same name
+        if (module_fns().count(node.items[0].text)) return make_call(node);
+
         static const std::set<std::string> bin_ops = {
             "add", "sub", "mul", "div", "mod", "pow", "eq", "neq", "lt", "lte", "gt", "gte", "and", "or",
             "bit_and", "bit_or", "bit_xor", "shl", "shr", "min", "max",
@@ -740,7 +746,8 @@ class SExprParser {
             "abs", "to_float", "to_int", "str_len", "str_upper", "str_lower", "int_to_str", "float_to_str",
             "not", "print", "arr_len", "len", "bit_not", "sqrt", "sb_str",
             "popcnt", "clz", "sin", "cos", "tan", "exp", "log", "floor", "ceil", "round",
-            "trim", "bytes_len", "read_text", "read_bytes", "file_exists", "hash", "scan_lines"
+            "trim", "bytes_len", "read_text", "read_bytes", "file_exists", "hash", "scan_lines",
+            "heap_pop", "keys", "parse_int"
         };
         static const std::set<std::string> cset_ops = {
             "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^="
@@ -1010,8 +1017,8 @@ class SExprParser {
             obj["items"] = JsonValue(std::move(items));
             return JsonValue(std::move(obj));
         }
-        if (op == "vec_push") {
-            if (node.items.size() != 3) throw ValidationError("vec_push requires (vec_push vec val)");
+        if (op == "vec_push" || op == "heap_push") {
+            if (node.items.size() != 3) throw ValidationError(op + " requires (" + op + " vec val)");
             obj["op"] = JsonValue(op);
             obj["vec"] = sexpr_to_expr(node.items[1]);
             obj["val"] = sexpr_to_expr(node.items[2]);
@@ -1213,6 +1220,25 @@ class SExprParser {
             obj["arg"] = sexpr_to_expr(node.items[1]);
             return JsonValue(std::move(obj));
         }
+        if (op == "sort_by") {
+            if (node.items.size() != 3) throw ValidationError("sort_by requires (sort_by vec (lam (x) key)) or (sort_by vec fn)");
+            obj["op"] = JsonValue(op);
+            obj["vec"] = sexpr_to_expr(node.items[1]);
+            const auto& f = node.items[2];
+            if (f.kind == SExpr::Kind::List && f.items.size() == 3 &&
+                f.items[0].kind == SExpr::Kind::Symbol && f.items[0].text == "lam" &&
+                f.items[1].kind == SExpr::Kind::List && f.items[1].items.size() == 1 &&
+                f.items[1].items[0].kind == SExpr::Kind::Symbol) {
+                obj["var"] = JsonValue(f.items[1].items[0].text);
+                obj["key"] = sexpr_to_expr(f.items[2]);
+            } else if (f.kind == SExpr::Kind::Symbol) {
+                obj["var"] = JsonValue(std::string(kSortByFnVar));
+                obj["key"] = apply_lam_or_fn(f, kSortByFnVar);
+            } else {
+                throw ValidationError("sort_by key must be (lam (x) key) or a function name");
+            }
+            return JsonValue(std::move(obj));
+        }
         if (op == "call_t") {
             // Explicit generic call: (call_t fn (T1 T2) args...)
             if (node.items.size() < 3 || node.items[1].kind != SExpr::Kind::Symbol || node.items[2].kind != SExpr::Kind::List)
@@ -1228,7 +1254,11 @@ class SExprParser {
             return JsonValue(std::move(obj));
         }
 
-        // Default: function call
+        return make_call(node);
+    }
+
+    static JsonValue make_call(const SExpr& node) {
+        JsonObject obj;
         obj["op"] = JsonValue(std::string("call"));
         obj["fn"] = JsonValue(node.items[0].text);
         JsonArray args;
@@ -1237,10 +1267,16 @@ class SExprParser {
         return JsonValue(std::move(obj));
     }
 
+    // Names of the functions defined by the module being parsed
+    static std::set<std::string>& module_fns() {
+        static std::set<std::string> names;
+        return names;
+    }
+
 public:
     explicit SExprParser(const std::string& src) : src_(src) {}
 
-    JsonValue parse_module() {
+    JsonValue parse_module(std::set<std::string> known_fns = {}) {
         SExpr root = parse_node();
         const size_t root_close = pos_ > 0 ? pos_ - 1 : 0;
         skip_ws();
@@ -1271,6 +1307,13 @@ public:
         JsonArray links;
         JsonArray tests;
         JsonArray props;
+
+        module_fns() = std::move(known_fns);
+        for (size_t i = 2; i < root.items.size(); ++i) {
+            const auto& it = root.items[i];
+            if (it.kind == SExpr::Kind::List && it.items.size() > 1 && it.items[0].text == "fn")
+                module_fns().insert(it.items[1].text);
+        }
 
         for (size_t i = 2; i < root.items.size(); ++i) {
             const auto& item = root.items[i];
@@ -1838,8 +1881,7 @@ inline std::string format_expr(const JsonValue& expr, int indent) {
         const auto& v = expr.get("value");
         if (t == "Int") return std::to_string(v.as_int());
         if (t == "Float") {
-            std::ostringstream o; o << std::setprecision(17) << v.as_double();
-            std::string fs = o.str();
+            std::string fs = shortest_float_text(v.as_double());
             if (fs.find('.') == std::string::npos && fs.find('e') == std::string::npos && fs.find('E') == std::string::npos) fs += ".0";
             return fs;
         }
@@ -1982,7 +2024,13 @@ inline std::string format_expr(const JsonValue& expr, int indent) {
         for (const auto& it : expr.get("items").as_array()) s += " " + format_expr(it, indent);
         return s + ")";
     }
-    if (op == "vec_push") return "(vec_push " + format_expr(expr.get("vec"), indent) + " " + format_expr(expr.get("val"), indent) + ")";
+    if (op == "sort_by") {
+        const std::string& var = expr.get("var").as_string();
+        std::string key = (var == kSortByFnVar) ? expr.get("key").get("fn").as_string()
+                                                : "(lam (" + var + ") " + format_expr(expr.get("key"), indent) + ")";
+        return "(sort_by " + format_expr(expr.get("vec"), indent) + " " + key + ")";
+    }
+    if (op == "vec_push" || op == "heap_push") return "(" + op + " " + format_expr(expr.get("vec"), indent) + " " + format_expr(expr.get("val"), indent) + ")";
     if (op == "vec_pop") return "(vec_pop " + format_expr(expr.get("arg"), indent) + ")";
     if (op == "map_new") return "(map_new " + short_type_name(expr.get("key_type").as_string()) + " " + short_type_name(expr.get("val_type").as_string()) + ")";
     if (op == "map_get" || op == "map_has" || op == "map_del") return "(" + op + " " + format_expr(expr.get("map"), indent) + " " + format_expr(expr.get("key"), indent) + ")";

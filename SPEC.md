@@ -1,6 +1,6 @@
 # Tersel Language Specification
 
-Target: v0.7.3
+Target: v0.8.0
 
 English | [日本語](Document/jp/SPEC_jp.md)
 
@@ -63,7 +63,9 @@ Source files use `.tsl` (with `.ail` and `.compact.ail` supported for backward c
 - **Composite Data** *(since v0.5)*: `(type Alias Target)`, `(struct Name (field Type)...)` + `make` / `.` / `with` (CoW when `rc == 1`), `(enum Name (Variant T...)...)` + `Enum::Variant`, `(Tuple T...)` (`tup`, `tup_get`)
 - **Arrays (`IntArr`)**: `(vec size init)` (`arr_new`), `(at arr idx)` (`arr_get`), `(put arr idx val)` (`arr_set`), `(len arr)` (`arr_len`)
 - **Containers & Views** *(since v0.5)*: `(Vec T)` (`vec_new`, `vec_lit`, `vec_push`, `vec_pop`), `(Arr T N)` (`arr_fixed`), `(Slice T)` (`slice_of`), `strv`
-- **Associative Containers** *(since v0.5)*: `(Map K V)` (`map_new`, `map_get`, `map_put`, `map_has`, `map_del`, `madd`), `(Set T)` (`set_new`, `set_add`, `set_has`, `set_del`)
+- **Associative Containers** *(since v0.5)*: `(Map K V)` (`map_new`, `map_get`, `map_put`, `map_has`, `map_del`, `madd`), `(Set T)` (`set_new`, `set_add`, `set_has`, `set_del`), `keys`
+- **Ordered types** *(since v0.8)*: numbers, `str`, `bool`, and any `Tuple` / `Opt` / `struct` / `enum` made only of ordered types. They compare field by field, left to right; enum variants follow declaration order; `none` < `(some x)`. Only ordered types work with `<` `<=` `>` `>=`, `sort`, `sort_by` keys, heaps, `Map` keys and `Set` elements.
+  - As a key or inside a composite, `f64` has a total order: `-0.0` equals `0.0`, and NaN sorts last and equals itself. Plain `f64` operators stay IEEE.
 - **Error Handling & Exhaustive Match** *(since v0.5)*: `(Opt T)` (`some`, `none`), `(Res T E)` (`ok`, `err`), `(? expr)`, `(match target (pat (when guard)? body)...)` with static exhaustiveness checking
 - **Monomorphized Generics** *(since v0.6)*: `(fn name (type_params T...) ...)`, `(struct Name (type_params T...) ...)`, `(call_t fn (T...) args...)`
 
@@ -78,8 +80,8 @@ Source files use `.tsl` (with `.ail` and `.compact.ail` supported for backward c
 - **Wrapping & Bit/Math Ops** *(since v0.5)*: `+%`, `-%`, `*%`, `divmod`, `popcnt`, `clz`, `clamp`, `sin`, `cos`, `tan`, `exp`, `log`, `floor`, `ceil`, `round`
 
 ### Comparison, Logic & I/O
-- `==`, `!=` (same non-void type -> `bool`)
-- `<`, `<=`, `>`, `>=` (same numeric type -> `bool`)
+- `==`, `!=` (same non-void type -> `bool`): deep, exact comparison by value, containers included
+- `<`, `<=`, `>`, `>=` (same ordered type -> `bool`)
 - `and`, `or` (variadic: 2 or more `bool` args, right-associative short-circuiting), `not`
   - **Variadic `and` / `or`** *(since v0.7.2)*: `(and a b c ...)` and `(or a b c ...)` accept 2 or more boolean arguments (expanded right-associatively by the parser and formatted flat by `tersel fmt`).
 - `(print str)` — requires `!(io)` effect
@@ -94,7 +96,7 @@ Source files use `.tsl` (with `.ail` and `.compact.ail` supported for backward c
 - `(cat s1 s2 ...)`, `(slice s start end)`, `(str_contains s sub)`, `(str_replace s old new)`, `(str_upper s)`, `(str_lower s)`, `(int_to_str n)`, `(float_to_str x)`
 
 ### Text, Regex & Binary Primitives *(since v0.6)*
-- `scan_lines`, `fields`, `split`, `join`, `trim`, `re_match`, `re_find`, `re_sub`, `bytes` (`bytes_new`, `bytes_len`, `bytes_get`, `bytes_set`, `pack`, `unpack`), `hash`, `sort`
+- `scan_lines`, `fields`, `split`, `join`, `trim`, `re_match`, `re_find`, `re_sub`, `bytes` (`bytes_new`, `bytes_len`, `bytes_get`, `bytes_set`, `pack`, `unpack`), `hash`, `sort`, `sort_by`, `parse_int`
 
 ### Stream Fusion Pipelines *(since v0.6)*
 - `(|> src (filter ...) (map ...) (take n) (sum | count | fold | any | all | collect | each))` — fused at compile time into a single zero-allocation loop
@@ -102,7 +104,7 @@ Source files use `.tsl` (with `.ail` and `.compact.ail` supported for backward c
 ## 5. Effects & Verification
 
 - **Strict `!(mut)` Effect Isolation** *(since v0.7)*:
-  - In-place container mutations (`put`, `vec_push`, `vec_pop`, `sb_push`, `sb_fmt`, `map_put`, `map_del`, `madd`, `set_add`, `set_del`, `bytes_set`, `sort`) require `!(mut)` unless the target is provably a freshly allocated local container (`vec`, `vec_new`, `vec_lit`, `arr_fixed`, `sbuf`, `map_new`, `set_new`, `bytes_new`, `pack`, `scan_lines`, `fields`, `split`).
+  - In-place container mutations (`put`, `vec_push`, `vec_pop`, `sb_push`, `sb_fmt`, `map_put`, `map_del`, `madd`, `set_add`, `set_del`, `bytes_set`, `sort`, `sort_by`, `heap_push`, `heap_pop`) require `!(mut)` unless the target is provably a freshly allocated local container (`vec`, `vec_new`, `vec_lit`, `arr_fixed`, `sbuf`, `map_new`, `set_new`, `bytes_new`, `pack`, `scan_lines`, `fields`, `split`, `keys`).
   - Calling a `!(mut)` Tersel function with only fresh local containers does not require `!(mut)` on the caller.
 - **Deterministic Cleanup & Verification** *(since v0.5)*: `(defer expr)`, `(prop name ((x Type)...) body)`, `tersel patch <file> <fn> <patch>`
 
@@ -143,6 +145,8 @@ tersel patch <file> <fn> <patch>
 - **Empty `Vec`**: always specify the element type, e.g. `(vec_lit i64)` or `(vec_lit str)`.
 - **`do` blocks**: evaluate statements sequentially and return the value of the **last** expression.
 - **`test` expressions**: `(test name (solve arg...) expected)` compares directly; do not wrap in `(== ...)`.
+- **Names**: a function defined in the module wins over a built-in of the same name *(since v0.8)*.
+- **Iterating a `Map` / `Set`**: `(|> (keys m) (each (lam (k) ...)))`, in ascending key order.
 
 ### Containers (`Vec`, `Map`, `Set`)
 | Function | Signature | Notes |
@@ -154,7 +158,10 @@ tersel patch <file> <fn> <patch>
 | `at` | `(at v:(Vec T) idx:i64) -> T` | Bounds-checked read |
 | `put` | `(put v:(Vec T) idx:i64 val:T) -> void` | In-place update (returns `void`) |
 | `len` | `(len x) -> i64` | Works on `Vec`, `str`, `sbuf`, `IntArr` |
-| `sort` | `(sort v:(Vec T)) -> void` | In-place ascending sort |
+| `sort` | `(sort v:(Vec T)) -> void` | In-place ascending sort; `T` ordered |
+| `sort_by` | `(sort_by v:(Vec T) (lam (x) key)) -> void` | Stable ascending sort by a pure key, computed once per element; a function name also works. Descending: `(- 0 key)` |
+| `heap_push` | `(heap_push h:(Vec T) x:T) -> void` | `h` is a min-heap in a plain `Vec`: smallest at `(at h 0)`. Priority queue: `(heap_push h (tup cost item))` |
+| `heap_pop` | `(heap_pop h:(Vec T)) -> T` | Removes and returns the smallest. Use only on a `Vec` that is empty, sorted, or built by `heap_push` (otherwise the result order is unspecified) |
 | `map_new` | `(map_new K V) -> (Map K V)` | Empty map |
 | `map_put` | `(map_put m:(Map K V) k:K v:V) -> void` | Insert or overwrite |
 | `map_get` | `(map_get m:(Map K V) k:K) -> (Opt V)` | Returns `(some v)` or `none` |
@@ -165,6 +172,7 @@ tersel patch <file> <fn> <patch>
 | `set_add` | `(set_add s:(Set T) x:T) -> void` | Insert element |
 | `set_has` | `(set_has s:(Set T) x:T) -> bool` | Membership check |
 | `set_del` | `(set_del s:(Set T) x:T) -> bool` | Remove element |
+| `keys` | `(keys m:(Map K V)) -> (Vec K)` | New `Vec` of the keys (or `Set` elements), ascending |
 
 ### Strings & `StrBuf`
 | Function | Signature | Notes |
@@ -173,9 +181,10 @@ tersel patch <file> <fn> <patch>
 | `slice` | `(slice s:str start:i64 end:i64) -> str` | Substring `[start, end)` |
 | `str_contains` / `str_replace` | `(str_contains s sub) -> bool`, `(str_replace s old new) -> str` | Substring check / replace all |
 | `str_upper` / `str_lower` / `trim` | `(op s:str) -> str` | Case / whitespace |
-| `split` / `fields` | `(split s delim) -> (Vec str)`, `(fields s sep) -> (Vec str)` | `fields` with `""` splits on whitespace |
+| `split` / `fields` | `(split s delim) -> (Vec str)`, `(fields s sep) -> (Vec str)` | `fields` with `""` splits on whitespace; `split` with `""` is an error |
 | `join` / `scan_lines` | `(join xs:(Vec str) sep) -> str`, `(scan_lines s) -> (Vec str)` | Join / split lines |
 | `int_to_str` / `float_to_str` | `(int_to_str n:i64) -> str` | Number to string |
+| `parse_int` | `(parse_int s:str) -> (Opt i64)` | Whole string must be `-?[0-9]+` and fit `i64`, else `none` |
 | `fmt` | `(fmt "pat {}" args...) -> str` | `{}` or `{:0Nd}` / `%0Nd` |
 | `sbuf` / `sb_push` / `sb_fmt` / `sb_str` | `(sbuf)->sbuf`, `(sb_push sb s)->void`, `(sb_str sb)->str` | String builder |
 

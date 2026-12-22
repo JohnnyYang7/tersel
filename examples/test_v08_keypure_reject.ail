@@ -1,0 +1,5 @@
+(mod r
+  (fn f () void
+    (do
+      (var v (vec_lit i64 2 1))
+      (sort_by v (lam (x) (vec_pop v))))))

@@ -1,4 +1,4 @@
-// Tersel (formerly AILang) v0.4-v0.7.3: CLI Entrypoint (check, test, run, build, fmt, patch, --version, --help)
+// Tersel (formerly AILang) CLI Entrypoint (check, test, run, build, fmt, patch, --version, --help)
 // Compatible with both g++ (MinGW-w64 / Linux) and MSVC (Visual Studio).
 
 #include "ast.hpp"
@@ -167,7 +167,9 @@ int main(int argc, char** argv) {
                 patch_src = pss.str();
             }
             ailang::JsonValue raw_prog = ailang::parse_module_raw(path, src);
-            ailang::JsonValue patch_mod = ailang::SExprParser("(mod __patch " + patch_src + ")").parse_module();
+            std::set<std::string> sibling_fns;  // so the patch resolves names exactly as the file does
+            for (const auto& kv : raw_prog.get("functions").as_object()) sibling_fns.insert(kv.first);
+            ailang::JsonValue patch_mod = ailang::SExprParser("(mod __patch " + patch_src + ")").parse_module(sibling_fns);
             const auto& pfns = patch_mod.get("functions").as_object();
             if (!pfns.count(fn_name)) throw std::runtime_error("Patch does not define function: " + fn_name);
             ailang::JsonObject obj = raw_prog.as_object();

@@ -24,7 +24,7 @@ export AILANG_MEM_STATS=1
 for f in examples/math_and_text.ail.json examples/primes_1000.compact.ail examples/pi_10000.compact.ail \
          examples/pi_10000_v04.ail examples/test_v04_features.ail examples/test_v05_phase2.ail \
          examples/test_v06_phase3.ail examples/test_v07_mut.ail examples/test_v072_stmt_void.ail \
-         examples/test_v073_variadic.ail; do
+         examples/test_v073_variadic.ail examples/test_v08_containers.ail examples/test_v08_shadow.ail; do
   out="$("$TERSEL" run "$f" 2>&1 | tr -d '\r')"
   if echo "$out" | grep -q "FAIL"; then echo "$out"; echo "test failure in $f"; exit 1; fi
   if echo "$out" | grep -Eq "leaked=[1-9]"; then echo "$out"; echo "leak in $f"; exit 1; fi
@@ -36,7 +36,7 @@ bash tools/fmt_roundtrip.sh "$TERSEL"
 
 # AOT: a pure module and the FFI module (links examples/ffi_helper.c)
 bin_dir=".release_check_bin"; rm -rf "$bin_dir"; mkdir -p "$bin_dir"  # not mktemp: see fmt_roundtrip.sh
-for m in test_v04_features test_v07_ffi test_v073_variadic; do
+for m in test_v04_features test_v07_ffi test_v073_variadic test_v08_containers; do
   "$TERSEL" build "examples/$m.ail" "$bin_dir/$m"
   exe="$bin_dir/$m"; [ -e "$exe.exe" ] && exe="$exe.exe"
   out="$("$exe" 2>&1 | tr -d '\r')"

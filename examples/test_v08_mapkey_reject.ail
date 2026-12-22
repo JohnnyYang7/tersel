@@ -1,0 +1,3 @@
+(mod r
+  (fn f () i64
+    (len (map_new (Vec i64) i64))))

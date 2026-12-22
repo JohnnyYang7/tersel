@@ -108,9 +108,10 @@
 * **Phase 3（v0.6 — 完了）**: 単相化ジェネリクス、`|>` ストリーム融合、`scan_lines`/`fields`, 線形正規表現 `re_*`、`Bytes` バイナリ操作、`!(fs)` I/O、`use` モジュール。（[第4回レポート](04_phase2_3_v06_jp.md)）
 * **Phase 4（段階分割ロードマップ v0.7〜v1.0）**:
   * **v0.7（Stage 4.1 — 完了）**: ホワイトリスト方式の厳格な `!(mut)` エフェクト分離（ローカル新規コンテナは純粋扱い、非ローカル変更は `!(mut)` 必須）、`!(ffi)` エフェクト、C ABI 最小版 `extern` / `link`（AOT 専用、VM では明確なエラー）。（[第5回レポート](05_v07_mut_ffi_jp.md)）
-  * **v0.8（Stage 4.2 — 計画）**: C ABI ライブラリ上の薄い 1 トークン語彙ラッパー（CSV/テーブル集計・数値計算）と、**Python (`pandas`) vs. Tersel (AOT + C ABI)** ベンチマーク比較。
-  * **v0.9（Stage 4.3a — 計画）**: `!(mut)` 純粋性保証に基づく構造化データ並列 `par_for`/`par_map`/`par_reduce` と、`Tensor<T>` / AVX2 SIMD ベクトル化。
-  * **v1.0（Stage 4.3b — 計画）**: DirectML/OpenVINO NPU オフロード、バイナリ AST（`.tslb`）、v1.0 仕様凍結。
+  * **v0.8（Stage 4.2 — 完了）**: 順序のある型、`Vec` 上の二分ヒープ、`sort_by`、`keys`、`parse_int`、VM と AOT のコンテナの一致。repairbench で、コンテナの不足が生成コードを長くしている主因とわかったため、FFI ラッパーより先に入れた。（[第6回レポート](06_v08_containers_jp.md)）
+  * **v0.9（Stage 4.3 — 計画）**: C ABI ライブラリ上の薄い 1 トークン語彙ラッパー（CSV/テーブル集計・数値計算）と、**Python (`pandas`) vs. Tersel (AOT + C ABI)** ベンチマーク比較。
+  * **v0.10（Stage 4.4a — 計画）**: `!(mut)` 純粋性保証に基づく構造化データ並列 `par_for`/`par_map`/`par_reduce` と、`Tensor<T>` / AVX2 SIMD ベクトル化。
+  * **v1.0（Stage 4.4b — 計画）**: DirectML/OpenVINO NPU オフロード、バイナリ AST（`.tslb`）、v1.0 仕様凍結。
 
 ---
 

@@ -65,7 +65,7 @@ class TypeChecker {
         const std::string& op = expr.get("op").as_string();
         if (op == "arr_new" || op == "vec_new" || op == "vec_lit" || op == "arr_fixed" ||
             op == "sbuf" || op == "map_new" || op == "set_new" || op == "bytes_new" ||
-            op == "pack" || op == "scan_lines" || op == "fields" || op == "split") {
+            op == "pack" || op == "scan_lines" || op == "fields" || op == "split" || op == "keys") {
             return true;
         }
         if (op == "var") return locals.count(expr.get("name").as_string()) > 0;
@@ -126,14 +126,43 @@ class TypeChecker {
         return t;
     }
 
+    // v0.8: see is_ordered_type() in ast.hpp
+    bool is_ordered(const std::string& t) const {
+        return is_ordered_type(t, [this](const std::string& n, std::vector<std::string>& out) {
+            if (auto s = structs_.find(n); s != structs_.end()) {
+                for (const auto& f : s->second.fields) out.push_back(f.second);
+                return true;
+            }
+            if (auto e = enums_.find(n); e != enums_.end()) {
+                for (const auto& v : e->second.variants) out.insert(out.end(), v.types.begin(), v.types.end());
+                return true;
+            }
+            return false;
+        });
+    }
+
+    void require_ordered(const std::string& t, const std::string& what) const {
+        if (!is_ordered(t))
+            throw ValidationError(what + " needs an ordered type (numbers, str, bool, or a Tuple/Opt/struct/enum of those), got " +
+                                  short_type_name(t));
+    }
+
     bool is_valid_type(const std::string& t) const {
         if (prim_types_.count(t) || structs_.count(t) || enums_.count(t)) return true;
         auto args = compound_args(t);
         if (is_compound_of(t, "Vec") && args.size() == 1) return is_valid_type(args[0]);
         if (is_compound_of(t, "Slice") && args.size() == 1) return is_valid_type(args[0]);
-        if (is_compound_of(t, "Set") && args.size() == 1) return is_valid_type(args[0]);
+        if (is_compound_of(t, "Set") && args.size() == 1) {
+            if (!is_valid_type(args[0])) return false;
+            require_ordered(args[0], "Set element");
+            return true;
+        }
         if (is_compound_of(t, "Opt") && args.size() == 1) return is_valid_type(args[0]);
-        if (is_compound_of(t, "Map") && args.size() == 2) return is_valid_type(args[0]) && is_valid_type(args[1]);
+        if (is_compound_of(t, "Map") && args.size() == 2) {
+            if (!is_valid_type(args[0]) || !is_valid_type(args[1])) return false;
+            require_ordered(args[0], "Map key");
+            return true;
+        }
         if (is_compound_of(t, "Res") && args.size() == 2) return is_valid_type(args[0]) && is_valid_type(args[1]);
         if (is_compound_of(t, "Arr") && args.size() == 2) {
             return is_valid_type(args[0]) && !args[1].empty() &&
@@ -378,7 +407,8 @@ class TypeChecker {
         if (op == "lt" || op == "lte" || op == "gt" || op == "gte") {
             auto lt = check_expr(expr.get("left"), env, allowed_eff, in_loop, ctx + ".left");
             auto rt = check_expr(expr.get("right"), env, allowed_eff, in_loop, ctx + ".right");
-            if (!is_numeric_type(lt) || lt != rt) throw ValidationError(ctx + ": '" + op + "' type mismatch");
+            if (lt != rt) throw ValidationError(ctx + ": '" + op + "' type mismatch");
+            require_ordered(lt, ctx + ": '" + op + "'");
             return "Bool";
         }
         if (op == "and" || op == "or") {
@@ -494,18 +524,20 @@ class TypeChecker {
             if (op == "arr_fixed") return "(Arr " + et + " " + std::to_string(items.size()) + ")";
             return "(Vec " + et + ")";
         }
-        if (op == "vec_push") {
+        if (op == "vec_push" || op == "heap_push") {
             std::string vt = check_expr(expr.get("vec"), env, allowed_eff, in_loop, ctx + ".vec");
-            if (!is_compound_of(vt, "Vec")) throw ValidationError(ctx + ": vec_push requires Vec");
+            if (!is_compound_of(vt, "Vec")) throw ValidationError(ctx + ": " + op + " requires Vec");
             std::string et = compound_args(vt)[0];
             if (check_expr(expr.get("val"), env, allowed_eff, in_loop, ctx + ".val") != et)
-                throw ValidationError(ctx + ": vec_push val type mismatch");
+                throw ValidationError(ctx + ": " + op + " val type mismatch");
+            if (op == "heap_push") require_ordered(et, ctx + ": heap_push");
             require_mut_if_nonlocal(expr.get("vec"), allowed_eff, op, ctx);
             return "Void";
         }
-        if (op == "vec_pop") {
+        if (op == "vec_pop" || op == "heap_pop") {
             std::string vt = check_expr(expr.get("arg"), env, allowed_eff, in_loop, ctx + ".arg");
-            if (!is_compound_of(vt, "Vec")) throw ValidationError(ctx + ": vec_pop requires Vec");
+            if (!is_compound_of(vt, "Vec")) throw ValidationError(ctx + ": " + op + " requires Vec");
+            if (op == "heap_pop") require_ordered(compound_args(vt)[0], ctx + ": heap_pop");
             require_mut_if_nonlocal(expr.get("arg"), allowed_eff, op, ctx);
             return compound_args(vt)[0];
         }
@@ -768,8 +800,9 @@ class TypeChecker {
         if (op == "map_new") {
             std::string kt = resolve_type(expr.get("key_type").as_string());
             std::string vt = resolve_type(expr.get("val_type").as_string());
-            if (!is_valid_type(kt) || !is_valid_type(vt)) throw ValidationError(ctx + ": invalid map types");
-            return "(Map " + kt + " " + vt + ")";
+            const std::string mt = "(Map " + kt + " " + vt + ")";
+            if (!is_valid_type(mt)) throw ValidationError(ctx + ": invalid map types");
+            return mt;
         }
         if (op == "map_get" || op == "map_has" || op == "map_del") {
             std::string mt = check_expr(expr.get("map"), env, allowed_eff, in_loop, ctx + ".map");
@@ -804,8 +837,9 @@ class TypeChecker {
         }
         if (op == "set_new") {
             std::string et = resolve_type(expr.get("elem_type").as_string());
-            if (!is_valid_type(et)) throw ValidationError(ctx + ": invalid set type");
-            return "(Set " + et + ")";
+            const std::string st = "(Set " + et + ")";
+            if (!is_valid_type(st)) throw ValidationError(ctx + ": invalid set type");
+            return st;
         }
         if (op == "set_add" || op == "set_has" || op == "set_del") {
             std::string st = check_expr(expr.get("set"), env, allowed_eff, in_loop, ctx + ".set");
@@ -917,8 +951,36 @@ class TypeChecker {
             std::string at = check_expr(expr.get("arg"), env, allowed_eff, in_loop, ctx + ".arg");
             if (!is_compound_of(at, "Vec") && at != "IntArr")
                 throw ValidationError(ctx + ": sort requires Vec or IntArr");
+            if (at != "IntArr" && !is_ordered(compound_args(at)[0]))
+                require_ordered(compound_args(at)[0], ctx + ": sort (use sort_by with a key)");
             require_mut_if_nonlocal(expr.get("arg"), allowed_eff, op, ctx);
             return "Void";
+        }
+        if (op == "sort_by") {
+            std::string vt = check_expr(expr.get("vec"), env, allowed_eff, in_loop, ctx + ".vec");
+            if (!is_compound_of(vt, "Vec") && vt != "IntArr")
+                throw ValidationError(ctx + ": sort_by requires Vec or IntArr");
+            require_mut_if_nonlocal(expr.get("vec"), allowed_eff, op, ctx);
+            // The key must be pure: no effects, and no container counts as local inside it
+            auto nenv = env;
+            nenv[expr.get("var").as_string()] = container_elem_type(vt);
+            auto saved_locals = local_owned_;
+            local_owned_.clear();
+            std::string kt = check_expr(expr.get("key"), nenv, {}, false, ctx + ".key");
+            local_owned_ = std::move(saved_locals);
+            require_ordered(kt, ctx + ": sort_by key");
+            return "Void";
+        }
+        if (op == "keys") {
+            std::string at = check_expr(expr.get("arg"), env, allowed_eff, in_loop, ctx + ".arg");
+            if (!is_compound_of(at, "Map") && !is_compound_of(at, "Set"))
+                throw ValidationError(ctx + ": keys requires Map or Set");
+            return "(Vec " + compound_args(at)[0] + ")";
+        }
+        if (op == "parse_int") {
+            if (check_expr(expr.get("arg"), env, allowed_eff, in_loop, ctx + ".arg") != "Str")
+                throw ValidationError(ctx + ": parse_int requires Str");
+            return "(Opt Int)";
         }
         if (op == "call") {
             const std::string& fn = expr.get("fn").as_string();
@@ -1088,7 +1150,12 @@ public:
         local_owned_.clear();
         if (prog_.has("tests")) {
             for (const auto& tc : prog_.get("tests").as_array()) {
-                const auto& sig = sigs_.at(tc.get("call").as_string());
+                const std::string& callee = tc.get("call").as_string();
+                auto sit = sigs_.find(callee);
+                if (sit == sigs_.end())
+                    throw ValidationError("test " + (tc.has("name") ? tc.get("name").as_string() : std::string("?")) +
+                                          ": '" + callee + "' is not a function of this module; write (test name (fn args...) expected)");
+                const auto& sig = sit->second;
                 const auto& args = tc.get("args").as_array();
                 if (args.size() != sig.params.size()) throw ValidationError("Test arg count mismatch");
                 for (size_t i = 0; i < args.size(); ++i)

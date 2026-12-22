@@ -1,0 +1,177 @@
+(mod test_v08_containers
+  (type Edge (Tuple i64 str))
+  (enum Level (Low) (Mid i64) (High str))
+  (struct Outer (inner Zed) (level Level))
+  (struct Zed (x i64) (y f64))
+  (struct Node (name str) (kids (Vec Node)))
+
+  (fn sort_pairs () (Vec Edge)
+    (do
+      (var v (vec_lit Edge (tup 2 "b") (tup 1 "z") (tup 2 "a") (tup 1 "c")))
+      (sort v)
+      v))
+
+  (fn sort_enums () (Vec Level)
+    (do
+      (var v (vec_lit Level (Level::High "a") (Level::Mid 2) (Level::Low) (Level::Mid -1)))
+      (sort v)
+      v))
+
+  (fn sort_nested () (Vec i64)
+    (do
+      (val lo (Level::Low))
+      (var v (vec_lit Outer
+        (make Outer (make Zed 2 0.5) lo)
+        (make Outer (make Zed 1 9.0) (Level::Mid 1))
+        (make Outer (make Zed 1 9.0) lo)))
+      (sort v)
+      (|> v (map (lam (o) (+ (* 10 (. (. o inner) x)) (if (== (. o level) lo) 0 1)))) (collect i64))))
+
+  (fn sort_bools_opts () bool
+    (do
+      (var b (vec_lit bool true false true false))
+      (sort b)
+      (var o (vec_lit (Opt i64) (some 3) (none i64) (some -3)))
+      (sort o)
+      (and (== b (vec_lit bool false false true true))
+           (== o (vec_lit (Opt i64) (none i64) (some -3) (some 3))))))
+
+  (fn nan () f64 (- (* 1e308 10.0) (* 1e308 10.0)))
+
+  (fn sort_nan_last () str
+    (do
+      (var v (vec_lit f64 (nan) 2.0 -1.0 (nan) 0.5))
+      (sort v)
+      (cat (join (|> v (take 3) (map (lam (x) (float_to_str x))) (collect str)) ",")
+           (if (and (!= (at v 3) (at v 3)) (!= (at v 4) (at v 4))) ",nan,nan" ",?"))))
+
+  (fn float_keys () i64
+    (do
+      (var m (map_new f64 i64))
+      (map_put m 1.0 1)
+      (map_put m 1.0000000001 2)
+      (map_put m 0.0 3)
+      (madd m -0.0 1)
+      (map_put m (nan) 5)
+      (madd m (nan) 1)
+      (+ (* 100 (len m)) (* 10 (match (map_get m 0.0) ((some v) v) (none 0)))
+         (match (map_get m (nan)) ((some v) v) (none 0)))))
+
+  (fn struct_keys () (Vec i64)
+    (do
+      (var m (map_new Zed i64))
+      (map_put m (make Zed 2 1.0) 20)
+      (map_put m (make Zed 1 5.0) 15)
+      (map_put m (make Zed 1 -5.0) 10)
+      (map_put m (make Zed 2 1.0) 21)
+      (|> (keys m) (map (lam (k) (match (map_get m k) ((some v) v) (none -1)))) (collect i64))))
+
+  (fn keys_sorted () str
+    (do
+      (var m (map_new str i64))
+      (for i 0 6 (madd m (slice "banana" i (+ i 1)) 1))
+      (var s (set_new i64))
+      (for i 0 10 (set_add s (% (* i 7) 5)))
+      (set_del s 3)
+      (|> (keys m) (fold (fmt "{}:" (len (keys s)))
+        (lam (acc k) (fmt "{}{}{}" acc k (match (map_get m k) ((some n) n) (none 0))))))))
+
+  (fn heap_order ((xs (Vec i64))) (Vec i64)
+    (do
+      (var h (vec_lit i64))
+      (|> xs (each (lam (x) (heap_push h x))))
+      (var out (vec_lit i64))
+      (while (> (len h) 0) (vec_push out (heap_pop h)))
+      out))
+
+  (fn dijkstra ((n i64) (edges (Vec i64))) (Vec i64) !(mut)
+    (do
+      (var adj (map_new i64 (Vec (Tuple i64 i64))))
+      (for i 0 n (map_put adj i (vec_lit (Tuple i64 i64))))
+      (forr i 0 (- (len edges) 3) 3
+        (match (map_get adj (at edges i))
+          ((some out) (vec_push out (tup (at edges (+ i 1)) (at edges (+ i 2)))))
+          (none (do))))
+      (var dist (vec_new i64 n -1))
+      (var h (vec_lit (Tuple i64 i64) (tup 0 0)))
+      (while (> (len h) 0)
+        (val top (heap_pop h))
+        (val u (tup_get top 1))
+        (when (== (at dist u) -1)
+          (put dist u (tup_get top 0))
+          (match (map_get adj u)
+            ((some out) (for j 0 (len out)
+              (val e (at out j))
+              (heap_push h (tup (+ (tup_get top 0) (tup_get e 1)) (tup_get e 0)))))
+            (none (do)))))
+      dist))
+
+  (fn by_len_then_text ((s str)) (Tuple i64 str) (tup (len s) s))
+
+  (fn sort_by_fn ((s str)) str
+    (do
+      (var v (split s " "))
+      (sort_by v by_len_then_text)
+      (join v " ")))
+
+  (fn sort_by_stable () str
+    (do
+      (var v (vec_lit Edge (tup 1 "a") (tup 0 "b") (tup 1 "c") (tup 0 "d")))
+      (sort_by v (lam (e) (- 0 (tup_get e 0))))
+      (|> v (fold "" (lam (acc e) (cat acc (tup_get e 1)))))))
+
+  (fn sort_by_intarr () i64
+    (do
+      (var a (vec 4 0))
+      (for i 0 4 (put a i i))
+      (val x 100)
+      (sort_by a (lam (x) (tup (% x 2) (- 0 x))))
+      (+ x (|> a (fold 0 (lam (acc d) (+ (* acc 10) d)))))))
+
+  (fn compare_all () bool
+    (and (< "a" "b") (>= "b" "b") (< false true) (<= (tup 1 2.5) (tup 1 2.5))
+         (> (tup 2 "a") (tup 1 "z")) (< (none i64) (some -9)) (< (Level::Low) (Level::Mid -5))
+         (not (< (Level::High "a") (Level::High "a")))))
+
+  (fn deep_eq () bool
+    (do
+      (var a (map_new str (Vec i64)))
+      (var b (map_new str (Vec i64)))
+      (map_put a "k" (vec_lit i64 1 2))
+      (map_put b "k" (vec_lit i64 1 2))
+      (val same (== a b))
+      (map_put b "k" (vec_lit i64 1 3))
+      (val s "xabcabc")
+      (and same (!= a b)
+           (== (strv s 1 4) (strv s 4 7))
+           (!= (vec_lit f64 1.0) (vec_lit f64 1.0000000001))
+           (== (make Node "r" (vec_lit Node (make Node "c" (vec_lit Node)))) (make Node "r" (vec_lit Node (make Node "c" (vec_lit Node))))))))
+
+  (fn parse_all ((s str)) (Vec i64)
+    (|> (split s ",") (map (lam (t) (match (parse_int t) ((some n) n) (none -999)))) (collect i64)))
+
+  (fn main () i64 !(io)
+    (do
+      (print (keys_sorted))
+      (print (sort_by_fn "pear fig apple kiwi date"))
+      0))
+
+  (test t_sort_pairs (sort_pairs) (vec_lit Edge (tup 1 "c") (tup 1 "z") (tup 2 "a") (tup 2 "b")))
+  (test t_sort_enums (sort_enums) (vec_lit Level (Level::Low) (Level::Mid -1) (Level::Mid 2) (Level::High "a")))
+  (test t_sort_nested (sort_nested) (vec_lit i64 10 11 20))
+  (test t_sort_bools_opts (sort_bools_opts) true)
+  (test t_sort_nan_last (sort_nan_last) "-1,0.5,2,nan,nan")
+  (test t_float_keys (float_keys) 446)
+  (test t_struct_keys (struct_keys) (vec_lit i64 10 15 21))
+  (test t_keys_sorted (keys_sorted) "4:a3b1n2")
+  (test t_heap_order (heap_order (vec_lit i64 5 3 8 -1 5 0)) (vec_lit i64 -1 0 3 5 5 8))
+  (test t_heap_empty (heap_order (vec_lit i64)) (vec_lit i64))
+  (test t_dijkstra (dijkstra 5 (vec_lit i64 0 1 4 0 2 1 2 1 2 1 3 5)) (vec_lit i64 0 3 1 8 -1))
+  (test t_sort_by_fn (sort_by_fn "pear fig apple kiwi date") "fig date kiwi pear apple")
+  (test t_sort_by_stable (sort_by_stable) "acbd")
+  (test t_sort_by_intarr (sort_by_intarr) 2131)
+  (test t_compare_all (compare_all) true)
+  (test t_deep_eq (deep_eq) true)
+  (test t_parse_ok (parse_all "0,-12,007,9223372036854775807,-9223372036854775808") (vec_lit i64 0 -12 7 9223372036854775807 (- -9223372036854775807 1)))
+  (test t_parse_bad (parse_all "9223372036854775808,,+5, 5,1.5,-,x1") (vec_lit i64 -999 -999 -999 -999 -999 -999 -999))
+  (entry main))

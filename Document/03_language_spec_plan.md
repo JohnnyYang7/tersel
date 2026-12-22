@@ -48,9 +48,10 @@ flowchart LR
     P1["Phase 1 (v0.4 - Done)<br>Flat do/var, for/forr<br>StrBuf/fmt, tersel fmt"] --> P2["Phase 2 (v0.5 - Done)<br>Vec/Map/struct/enum<br>Opt/Res/?, match, prop"]
     P2 --> P3["Phase 3 (v0.6 - Done)<br>Monomorphized generics<br>Stream fusion (|>)<br>Zero-copy I/O & Bytes"]
     P3 --> P41["v0.7 (Stage 4.1 - Done)<br>Strict !(mut) isolation<br>!(ffi), extern & link"]
-    P41 --> P42["v0.8 (Stage 4.2)<br>1-token FFI wrappers<br>pandas vs Tersel bench"]
-    P42 --> P43["v0.9 (Stage 4.3a)<br>par_for/map/reduce<br>Tensor/AVX2 SIMD"]
-    P43 --> P44["v1.0 (Stage 4.3b)<br>NPU offload, .tslb<br>Spec freeze"]
+    P41 --> P42["v0.8 (Stage 4.2 - Done)<br>Ordered types, heap<br>sort_by, keys"]
+    P42 --> P43["v0.9 (Stage 4.3)<br>1-token FFI wrappers<br>pandas vs Tersel bench"]
+    P43 --> P44["v0.10 (Stage 4.4a)<br>par_for/map/reduce<br>Tensor/AVX2 SIMD"]
+    P44 --> P45["v1.0 (Stage 4.4b)<br>NPU offload, .tslb<br>Spec freeze"]
 ```
 
 ### Phase 1 (v0.4 — Completed)
@@ -69,6 +70,7 @@ flowchart LR
 
 ### Phase 4 — Staged Roadmap (v0.7 – v1.0)
 * **v0.7 (Stage 4.1 — Completed)**: Whitelist-based `!(mut)` effect isolation (local fresh containers stay pure; non-local mutations require `!(mut)`), `!(ffi)` effect, minimal C ABI `extern` & `link` (AOT-only, explicit VM error). (See [05_v07_mut_ffi.md](05_v07_mut_ffi.md))
-* **v0.8 (Stage 4.2 — Planned)**: Thin 1-token Tersel wrapper modules over C ABI libraries (CSV/table aggregation & numerical kernels) and **Python (`pandas`) vs. Tersel (AOT + C ABI)** token/speed/memory benchmarks.
-* **v0.9 (Stage 4.3a — Planned)**: Structured data parallelism (`par_for`/`par_map`/`par_reduce`) backed by `!(mut)` purity guarantees, plus `Tensor<T>` with AVX2/SIMD vectorization.
-* **v1.0 (Stage 4.3b — Planned)**: DirectML/OpenVINO NPU offload, binary AST (`.tslb`), and v1.0 specification freeze.
+* **v0.8 (Stage 4.2 — Completed)**: Ordered types, binary heap on `Vec`, `sort_by`, `keys`, `parse_int`, and VM/AOT container parity. Inserted ahead of the FFI wrappers because repairbench showed missing containers dominating the length of generated code. (See [06_v08_containers.md](06_v08_containers.md))
+* **v0.9 (Stage 4.3 — Planned)**: Thin 1-token Tersel wrapper modules over C ABI libraries (CSV/table aggregation & numerical kernels) and **Python (`pandas`) vs. Tersel (AOT + C ABI)** token/speed/memory benchmarks.
+* **v0.10 (Stage 4.4a — Planned)**: Structured data parallelism (`par_for`/`par_map`/`par_reduce`) backed by `!(mut)` purity guarantees, plus `Tensor<T>` with AVX2/SIMD vectorization.
+* **v1.0 (Stage 4.4b — Planned)**: DirectML/OpenVINO NPU offload, binary AST (`.tslb`), and v1.0 specification freeze.
