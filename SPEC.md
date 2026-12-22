@@ -1,6 +1,6 @@
 # Tersel Language Specification
 
-Target: v0.8.0
+Target: v0.8.1
 
 English | [日本語](Document/jp/SPEC_jp.md)
 
@@ -40,8 +40,9 @@ Source files use `.tsl` (with `.ail` and `.compact.ail` supported for backward c
 
 ### Bindings & Flat Blocks
 - `(do stmt1 stmt2 ... last_expr)` — flat sequential block
+- **Bodies** *(since v0.8.1)*: the body of `fn`, `when`, `while`, `for`, `forr`, a `cond` branch and a `match` arm may hold several items, with no `do`. `if` branches take one expression each: use `(do ...)` there.
 - `(val name expr)` / `(var name expr)` — local binding inside `do` (or `(let name val body)`)
-- `(guard cond fallback)` — inside `do`: go on if `cond` holds, otherwise return `fallback` from the function
+- `(guard cond fallback)` — go on if `cond` holds; otherwise skip the rest of this body and make `fallback` its value. At the top of a function body that returns `fallback`; in a nested body only that body ends
 - `(= name expr)` — variable reassignment (`set`)
 - `(+= x v)`, `(-= x v)`, `(*= x v)`, `(/= x v)`, `(%= x v)` — numeric compound assignments
 - `(&= x v)`, `(|= x v)`, `(^= x v)` — integer bitwise compound assignments
@@ -50,7 +51,7 @@ Source files use `.tsl` (with `.ail` and `.compact.ail` supported for backward c
 ### Control Flow
 - `(if cond then_expr else_expr)`
 - `(when cond body...)` — single-branch conditional returning `void`
-- `(cond (c1 e1) (c2 e2) ... (_ default))` — multi-branch conditional
+- `(cond (c1 body...) (c2 body...) ... (_ default...))` — multi-branch conditional; leave out `_` when the branches are statements (`void`)
 - `(while cond body...)`
 - `(for i start end body...)` — bounded ascending loop `start <= i < end`
 - `(forr i start end step body...)` — stepped loop (`<= end` if `step >= 0`, `>= end` if `step < 0`)
@@ -104,7 +105,7 @@ Source files use `.tsl` (with `.ail` and `.compact.ail` supported for backward c
 ## 5. Effects & Verification
 
 - **Strict `!(mut)` Effect Isolation** *(since v0.7)*:
-  - In-place container mutations (`put`, `vec_push`, `vec_pop`, `sb_push`, `sb_fmt`, `map_put`, `map_del`, `madd`, `set_add`, `set_del`, `bytes_set`, `sort`, `sort_by`, `heap_push`, `heap_pop`) require `!(mut)` unless the target is provably a freshly allocated local container (`vec`, `vec_new`, `vec_lit`, `arr_fixed`, `sbuf`, `map_new`, `set_new`, `bytes_new`, `pack`, `scan_lines`, `fields`, `split`, `keys`).
+  - In-place container mutations (`put`, `vec_push`, `vec_pop`, `sb_push`, `sb_fmt`, `map_put`, `map_del`, `madd`, `set_add`, `set_del`, `bytes_set`, `sort`, `sort_by`, `heap_push`, `heap_pop`) require `!(mut)` unless the target is provably a freshly allocated local container (`vec`, `vec_new`, `vec_lit`, `arr_fixed`, `sbuf`, `map_new`, `set_new`, `bytes_new`, `pack`, `scan_lines`, `fields`, `split`, `keys`, or a call to a function that always returns a container it allocated *(since v0.8.1)*).
   - Calling a `!(mut)` Tersel function with only fresh local containers does not require `!(mut)` on the caller.
 - **Deterministic Cleanup & Verification** *(since v0.5)*: `(defer expr)`, `(prop name ((x Type)...) body)`, `tersel patch <file> <fn> <patch>`
 
@@ -125,6 +126,7 @@ tersel test  <file>
 tersel run   <file>
 tersel build <file> <output_exe>
 tersel fmt   <file>
+tersel fix   <file>
 tersel patch <file> <fn> <patch>
 ```
 
@@ -133,6 +135,7 @@ tersel patch <file> <fn> <patch>
 - **Complete `tersel fmt` Roundtrip**: `format_expr()` and `format_canonical_module()` cover all AST ops and top-level declarations (`use`, `type`, `struct`, `enum`, `prop`, `type_params`). Unknown AST ops fail fast with an error instead of emitting truncated output.
 - **Bracket Diagnostics**: Unclosed `(` / `!(` and unexpected `)` report the line number and leading tokens (e.g., `unclosed '(' opened at line 12: (fn dijkstra ...`).
   When a new form starts at or left of the indentation of a still-open list, the innermost such list is reported as the likely culprit: `unclosed '(' opened at line 4: (val b ... (probably missing ')' before line 5)`. If the module closes early, the error names the `)` that closed it (`the module was closed by ')' at line 5; extra ')' there?`).
+- **`tersel fix <file>`** *(since v0.8.1)*: when a file fails `check`, repairs the `)` at line ends from the indentation and writes the file only if the result passes `check`. It prints each changed line. Lists opened on a line must close before a line indented the same or less; lines at the same indent share a parent. `check` stays strict and names the repair in a `[HINT]`. Tools that run generated code should call `fix` first.
 - **`tersel fmt` formats the file as written**: imported modules (`use`) are not inlined and generic declarations keep their `type_params` (the resolved, monomorphized program is still type-checked first).
 
 ## 9. Built-in Signatures & Quick Reference
@@ -193,4 +196,49 @@ tersel patch <file> <fn> <patch>
 - **Enum & Match** (exhaustive): `(match opt ((some v) v) (none 0))`, `(match cmd ((Cmd::Add x) x) ((Cmd::Reset) 0))`
 - **Result & `?`**: `(ok v)`, `(err e)`, `(? res_expr)` (propagates `err` in `(Res T E)` functions)
 - **Tuple / `divmod`**: `(divmod a b) -> (Tuple i64 i64)` with `(tup_get dm 0)` (quotient) and `(tup_get dm 1)` (remainder)
-- **Stream Fusion (`|>`)**: `(|> xs (filter (lam (x) (> x 0))) (map (lam (x) (* x 2))) (sum))` — terminals: `sum`, `count`, `fold`, `any`, `all`, `collect`, `each`.
+- **Stream Fusion (`|>`)**: `(|> xs (filter (lam (x) (> x 0))) (map (lam (x) (* x 2))) (sum))` — terminals: `sum`, `count`, `fold`, `any`, `all`, `(collect T)` (a new `(Vec T)`), `each`.
+
+## 10. Writing Tersel
+
+Indent children deeper than the line that opens their list, and siblings at the same column. Close lists that begin and end on one line yourself. For the `)` that end a block at the end of a line, do not spend effort counting: `tersel fix` corrects them from the indentation.
+
+Most frequent words, ties in alphabetical order:
+
+```tersel
+(mod example
+  (fn top_words ((text str) (k i64)) (Vec str)
+    (var count (map_new str i64))
+    (|> (fields text "") (each (lam (w) (madd count w 1))))
+    (var ws (keys count))
+    (sort_by ws (lam (w) (match (map_get count w) ((some c) (- 0 c)) (none 0))))
+    (|> ws (take k) (collect str)))
+  (test t1 (top_words "b a b c a b" 2) (vec_lit str "b" "a")))
+```
+
+Size of the largest group of 1s in a `w`-wide grid (4 neighbours, flat row-major input):
+
+```tersel
+(mod example
+  (fn largest_group ((grid (Vec i64)) (w i64)) i64
+    (guard (> w 0) 0)
+    (val n (len grid))
+    (var seen (vec_new bool n false))
+    (var best 0)
+    (for start 0 n
+      (when (and (== (at grid start) 1) (not (at seen start)))
+        (var stack (vec_lit i64 start))
+        (var size 0)
+        (put seen start true)
+        (while (> (len stack) 0)
+          (val p (vec_pop stack))
+          (+= size 1)
+          (for q 0 n
+            (val dx (abs (- (% q w) (% p w))))
+            (val dy (abs (- (/ q w) (/ p w))))
+            (when (and (== (+ dx dy) 1) (== (at grid q) 1) (not (at seen q)))
+              (put seen q true)
+              (vec_push stack q))))
+        (= best (max best size))))
+    best)
+  (test t1 (largest_group (vec_lit i64 1 1 0 0 1 0 1 0 0) 3) 3))
+```

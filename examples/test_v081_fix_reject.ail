@@ -1,0 +1,13 @@
+; ')' errors that `tersel fix` repairs from the indentation (this file must fail `check`)
+(mod test_v081_fix
+  (fn total ((xs (Vec i64))) i64
+    (var s 0)
+    (for i 0 (len xs)
+      (when (> (at xs i) 0)   ; a ")" in a comment and in a string is ignored
+        (+= s (at xs i))))
+    (print_len ")" s)))
+
+  (fn print_len ((p str) (n i64)) i64
+    (+ n (len p))
+
+  (test t1 (total (vec_lit i64 1 -2 3)) 5))

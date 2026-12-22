@@ -88,7 +88,7 @@ g++ -O2 -std=c++17 -static cpp/ailang.cpp -o tersel
 
 ### C++ Compiler Requirement
 
-- `check` / `test` / `run` / `fmt` / `patch` run on the built-in VM and need **no** C++ compiler.
+- `check` / `test` / `run` / `fmt` / `fix` / `patch` run on the built-in VM and need **no** C++ compiler.
 - `build` (AOT) needs a C++17 compiler at run time: `g++` by default, or the one named in the `TERSEL_CXX` environment variable (e.g. `TERSEL_CXX=clang++`, or a full path to `g++`). If it is missing, `tersel build` stops with install guidance before writing any files.
 
 ### Run, Test, Format, and Compile
@@ -122,13 +122,16 @@ AILANG_MEM_STATS=1 ./tersel run examples/pi_10000_v04.ail
 
 # Patch a single function and re-validate + normalize the module
 ./tersel patch <file> <fn_name> <patch_file_or_sexpr>
+
+# Repair unbalanced `)` at line ends from the indentation (run this first on generated code)
+./tersel fix <file>
 ```
 
 ---
 
 ## Repository Layout
 
-- [SPEC.md](SPEC.md) — Tersel language specification (target: v0.8.0) ([日本語](Document/jp/SPEC_jp.md))
+- [SPEC.md](SPEC.md) — Tersel language specification (target: v0.8.1) ([日本語](Document/jp/SPEC_jp.md))
 - [AGENTS.md](AGENTS.md) — Project design principles & development guidelines ([日本語](Document/jp/AGENTS_JP.md))
 - [cpp/](cpp/) — C++17 reference implementation (`ast.hpp`, `parser.hpp`, `typecheck.hpp`, `vm.hpp`, `codegen.hpp`, `ailang.cpp`)
 - [examples/](examples/) — Sample programs and benchmarks (`test_v04_features.ail`, `test_v05_phase2.ail`, `test_v06_phase3.ail`, `test_v07_mut.ail`, `test_v07_ffi.ail`, `pi_10000_v04.ail`, etc.)

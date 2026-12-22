@@ -1,6 +1,6 @@
 # Tersel 言語仕様書
 
-対象: v0.8.0
+対象: v0.8.1
 
 [English](../../SPEC.md) | 日本語
 
@@ -40,8 +40,9 @@ Tersel（初期試作名：AILang）は、AI エージェントのために設�
 
 ### 束縛とフラットブロック
 - `(do stmt1 stmt2 ... last_expr)` — フラット逐次ブロック
+- **本体** *(since v0.8.1)*: `fn`・`when`・`while`・`for`・`forr` の本体、`cond` の枝、`match` の腕には、`do` なしで複数の式を並べられる。`if` の両枝は 1 つの式なので、並べるときは `(do ...)` を使う。
 - `(val name expr)` / `(var name expr)` — `do` ブロック内のローカル束縛（`(let name val body)` も互換）
-- `(guard cond fallback)` — `do` の中で、`cond` が成り立てば続け、成り立たなければ関数から `fallback` を返す
+- `(guard cond fallback)` — `cond` が成り立てば続ける。成り立たなければ、この本体の残りを飛ばして `fallback` を本体の値にする。関数本体の直下なら `fallback` を返すことになり、入れ子の本体ではその本体だけが終わる
 - `(= name expr)` — 変数再代入（`set`）
 - `(+= x v)`, `(-= x v)`, `(*= x v)`, `(/= x v)`, `(%= x v)` — 数値複合代入
 - `(&= x v)`, `(|= x v)`, `(^= x v)` — 整数ビット複合代入
@@ -50,7 +51,7 @@ Tersel（初期試作名：AILang）は、AI エージェントのために設�
 ### 制御構文
 - `(if cond then_expr else_expr)`
 - `(when cond body...)` — 単一分岐条件（戻り値 `void`）
-- `(cond (c1 e1) (c2 e2) ... (_ default))` — 多分岐条件
+- `(cond (c1 body...) (c2 body...) ... (_ default...))` — 多分岐条件。枝が文（`void`）なら `_` は省ける
 - `(while cond body...)`
 - `(for i start end body...)` — 有界昇順ループ（`start <= i < end`）
 - `(forr i start end step body...)` — ステップ指定ループ（`step >= 0` なら `<= end`、`step < 0` なら `>= end`）
@@ -104,7 +105,7 @@ Tersel（初期試作名：AILang）は、AI エージェントのために設�
 ## 5. エフェクトと検証
 
 - **厳格な `!(mut)` エフェクト分離** *(since v0.7)*:
-  - 破壊的コンテナ操作（`put`, `vec_push`, `vec_pop`, `sb_push`, `sb_fmt`, `map_put`, `map_del`, `madd`, `set_add`, `set_del`, `bytes_set`, `sort`, `sort_by`, `heap_push`, `heap_pop`）は、対象が関数内で新規生成されたローカルコンテナ（`vec`, `vec_new`, `vec_lit`, `arr_fixed`, `sbuf`, `map_new`, `set_new`, `bytes_new`, `pack`, `scan_lines`, `fields`, `split`, `keys`）であることが静的に証明できない限り `!(mut)` エフェクトを必須とする。
+  - 破壊的コンテナ操作（`put`, `vec_push`, `vec_pop`, `sb_push`, `sb_fmt`, `map_put`, `map_del`, `madd`, `set_add`, `set_del`, `bytes_set`, `sort`, `sort_by`, `heap_push`, `heap_pop`）は、対象が関数内で新規生成されたローカルコンテナ（`vec`, `vec_new`, `vec_lit`, `arr_fixed`, `sbuf`, `map_new`, `set_new`, `bytes_new`, `pack`, `scan_lines`, `fields`, `split`, `keys`、または自分で確保したコンテナを必ず返す関数の呼び出し *(since v0.8.1)*）であることが静的に証明できない限り `!(mut)` エフェクトを必須とする。
   - `!(mut)` 関数を呼び出す際、参照コンテナ引数がすべてローカル新規生成であれば呼び出し元に `!(mut)` を要求しない。
 - **後始末・検証・局所パッチ** *(since v0.5)*: `(defer expr)`, `(prop name ((x Type)...) body)`, `tersel patch <file> <fn> <patch>`
 
@@ -125,6 +126,7 @@ tersel test  <file>
 tersel run   <file>
 tersel build <file> <output_exe>
 tersel fmt   <file>
+tersel fix   <file>
 tersel patch <file> <fn> <patch>
 ```
 
@@ -133,6 +135,7 @@ tersel patch <file> <fn> <patch>
 - **`tersel fmt` の完全往復対応**: `format_expr()` と `format_canonical_module()` が全 AST op および全トップレベル宣言（`use`, `type`, `struct`, `enum`, `prop`, `type_params`）を網羅。未知の op は黙殺せずエラー終了する。
 - **括弧診断の強化**: 閉じ忘れ `(` / `!(` や余分な `)` に対し、対応する開き括弧の行番号と先頭トークン（例: `unclosed '(' opened at line 12: (fn dijkstra ...`）を出力する。
   まだ閉じていないリストの行インデント以下から新しい式が始まった場合は、その一番内側のリストを閉じ忘れの候補として示す（`unclosed '(' opened at line 4: (val b ... (probably missing ')' before line 5)`）。モジュールが途中で閉じた場合は、閉じた `)` の行を示す（`the module was closed by ')' at line 5; extra ')' there?`）。
+- **`tersel fix <file>`** *(since v0.8.1)*: `check` に落ちるファイルの行末の `)` を字下げから直し、結果が `check` を通るときだけ書き込む。直した行を表示する。ある行で開いたリストは、同じか浅い字下げの行の前で閉じる。同じ字下げの行は同じ親を持つ。`check` は厳密なままで、直せるときは `[HINT]` で知らせる。生成されたコードを動かすツールは、先に `fix` を呼ぶとよい。
 - **`tersel fmt` は書かれたままのファイルを整形**: `use` した先の定義を取り込まず、ジェネリクスの `type_params` も保つ（型検査は従来どおり `use` 解決・単相化の後に行う）。
 
 ## 9. 組み込み関数シグネチャ・クイックリファレンス
@@ -193,4 +196,49 @@ tersel patch <file> <fn> <patch>
 - **Enum & Match**（網羅性検査あり）: `(match opt ((some v) v) (none 0))`, `(match cmd ((Cmd::Add x) x) ((Cmd::Reset) 0))`
 - **Result と `?`**: `(ok v)`, `(err e)`, `(? res_expr)`（`(Res T E)` 関数内で `err` を早期伝播）
 - **Tuple / `divmod`**: `(divmod a b) -> (Tuple i64 i64)`、`tup_get dm 0`（商）と `tup_get dm 1`（余り）
-- **ストリーム融合（`|>`）**: `(|> xs (filter (lam (x) (> x 0))) (map (lam (x) (* x 2))) (sum))` — 終端：`sum`, `count`, `fold`, `any`, `all`, `collect`, `each`。
+- **ストリーム融合（`|>`）**: `(|> xs (filter (lam (x) (> x 0))) (map (lam (x) (* x 2))) (sum))` — 終端：`sum`, `count`, `fold`, `any`, `all`, `(collect T)`（新しい `(Vec T)`）, `each`。
+
+## 10. Tersel の書き方
+
+子は、リストを開いた行より深く字下げし、兄弟は同じ列にそろえる。1 行の中で始まって終わるリストは、自分で閉じる。ブロックを閉じる行末の `)` は、数えなくてよい。`tersel fix` が字下げから直す。
+
+よく出る単語（同数ならアルファベット順）:
+
+```tersel
+(mod example
+  (fn top_words ((text str) (k i64)) (Vec str)
+    (var count (map_new str i64))
+    (|> (fields text "") (each (lam (w) (madd count w 1))))
+    (var ws (keys count))
+    (sort_by ws (lam (w) (match (map_get count w) ((some c) (- 0 c)) (none 0))))
+    (|> ws (take k) (collect str)))
+  (test t1 (top_words "b a b c a b" 2) (vec_lit str "b" "a")))
+```
+
+幅 `w` のグリッドで、1 がつながった最大のかたまりの大きさ（上下左右、行優先の 1 次元入力）:
+
+```tersel
+(mod example
+  (fn largest_group ((grid (Vec i64)) (w i64)) i64
+    (guard (> w 0) 0)
+    (val n (len grid))
+    (var seen (vec_new bool n false))
+    (var best 0)
+    (for start 0 n
+      (when (and (== (at grid start) 1) (not (at seen start)))
+        (var stack (vec_lit i64 start))
+        (var size 0)
+        (put seen start true)
+        (while (> (len stack) 0)
+          (val p (vec_pop stack))
+          (+= size 1)
+          (for q 0 n
+            (val dx (abs (- (% q w) (% p w))))
+            (val dy (abs (- (/ q w) (/ p w))))
+            (when (and (== (+ dx dy) 1) (== (at grid q) 1) (not (at seen q)))
+              (put seen q true)
+              (vec_push stack q))))
+        (= best (max best size))))
+    best)
+  (test t1 (largest_group (vec_lit i64 1 1 0 0 1 0 1 0 0) 3) 3))
+```

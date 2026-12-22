@@ -51,6 +51,7 @@ jobs:
           grep -q "leaked=0" v08_vm.txt
           if grep -Eq "leaked=[1-9]" v08_vm.txt; then echo "leak in test_v08_containers"; exit 1; fi
           ./tersel run examples/test_v08_shadow.ail
+          ./tersel run examples/test_v081_bodies.ail
       - name: Verify fmt round-trip (v0.7.3)
         # fmt output must pass check, be idempotent, and keep test/run output identical
         run: bash tools/fmt_roundtrip.sh ./tersel
@@ -77,6 +78,11 @@ jobs:
           reject test_v08_sort_reject.ail "needs an ordered type"
           reject test_v08_heapmut_reject.ail "'heap_push' on non-local container requires 'mut' effect"
           reject test_v08_keypure_reject.ail "requires 'mut' effect"
+          reject test_v081_alias_reject.ail "'vec_push' on non-local container requires 'mut' effect"
+          reject test_v081_param_result_reject.ail "'vec_push' on non-local container requires 'mut' effect"
+          reject test_v081_fix_reject.ail "[HINT] \`tersel fix"
+      - name: Verify tersel fix (v0.8.1)
+        run: bash tools/fix_check.sh ./tersel
       - name: Verify v0.7 effect checks (mut / ffi)
         run: |
           set -e
@@ -112,7 +118,7 @@ jobs:
           ./test_v072_bin
           ./tersel build examples/test_v073_variadic.ail test_v073_bin
           ./test_v073_bin
-          for m in test_v08_containers test_v08_shadow; do
+          for m in test_v08_containers test_v08_shadow test_v081_bodies; do
             ./tersel build "examples/$m.ail" "${m}_bin"
             "./${m}_bin"
           done

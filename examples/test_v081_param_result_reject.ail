@@ -1,0 +1,7 @@
+; pick may return its parameter, so its result is not local
+(mod test_v081_param_result_reject
+  (fn pick ((xs (Vec i64)) (c bool)) (Vec i64) (if c xs (vec_lit i64)))
+  (fn f ((xs (Vec i64))) i64
+    (var a (pick xs true))
+    (vec_push a 9)
+    (len a)))

@@ -435,10 +435,12 @@ class SExprParser {
         JsonValue acc;
         size_t last = items.size() - 1;
         const auto& last_item = items[last];
+        bool ends_with_binding = false;  // a trailing val/var has nothing after it: the body is void
         if (last_item.kind == SExpr::Kind::List && !last_item.items.empty() &&
-            last_item.items[0].kind == SExpr::Kind::Symbol &&
-            (last_item.items[0].text == "val" || last_item.items[0].text == "var" || last_item.items[0].text == "guard")) {
-            throw ValidationError("Last item in (do ...) cannot be val/var/guard");
+            last_item.items[0].kind == SExpr::Kind::Symbol) {
+            const std::string& h = last_item.items[0].text;
+            if (h == "guard") throw ValidationError("Last item in a body cannot be guard");
+            ends_with_binding = h == "val" || h == "var";
         }
         if (last_item.kind == SExpr::Kind::List && !last_item.items.empty() &&
             last_item.items[0].kind == SExpr::Kind::Symbol && last_item.items[0].text == "defer") {
@@ -449,10 +451,10 @@ class SExprParser {
             obj["body"] = make_void_lit();
             acc = JsonValue(std::move(obj));
         } else {
-            acc = sexpr_to_expr(last_item);
+            acc = ends_with_binding ? make_void_lit() : sexpr_to_expr(last_item);
         }
 
-        for (size_t idx = last; idx-- > start_idx;) {
+        for (size_t idx = ends_with_binding ? items.size() : last; idx-- > start_idx;) {
             const auto& st = items[idx];
             if (st.kind == SExpr::Kind::List && !st.items.empty() && st.items[0].kind == SExpr::Kind::Symbol) {
                 const std::string& head = st.items[0].text;
@@ -507,6 +509,11 @@ class SExprParser {
             }
         }
         return acc;
+    }
+
+    // A body is one expression, or several items read like (do ...).
+    static JsonValue sexpr_to_body(const std::vector<SExpr>& items, size_t start_idx) {
+        return start_idx + 1 == items.size() ? sexpr_to_expr(items[start_idx]) : desugar_do(items, start_idx);
     }
 
     static JsonValue apply_lam_or_fn(const SExpr& fn_node, const std::string& arg_var) {
@@ -816,17 +823,22 @@ class SExprParser {
             JsonValue acc;
             for (size_t i = node.items.size(); i-- > 1;) {
                 const auto& br = node.items[i];
-                if (br.kind != SExpr::Kind::List || br.items.size() != 2)
-                    throw ValidationError("cond branch must be (pred expr)");
+                if (br.kind != SExpr::Kind::List || br.items.size() < 2)
+                    throw ValidationError("cond branch must be (pred body...)");
                 if (i == node.items.size() - 1 && br.items[0].kind == SExpr::Kind::Symbol &&
                     (br.items[0].text == "_" || br.items[0].text == "else")) {
-                    acc = sexpr_to_expr(br.items[1]);
+                    acc = sexpr_to_body(br.items, 1);
+                } else if (acc.is_null()) {  // no default: the last branch is a `when`, so the cond is void
+                    JsonObject wo;
+                    wo["op"] = JsonValue(std::string("when"));
+                    wo["cond"] = sexpr_to_expr(br.items[0]);
+                    wo["body"] = sexpr_to_body(br.items, 1);
+                    acc = JsonValue(std::move(wo));
                 } else {
-                    if (acc.is_null()) throw ValidationError("cond must end with (_ default_expr)");
                     JsonObject ifo;
                     ifo["op"] = JsonValue(std::string("if"));
                     ifo["cond"] = sexpr_to_expr(br.items[0]);
-                    ifo["then"] = sexpr_to_expr(br.items[1]);
+                    ifo["then"] = sexpr_to_body(br.items, 1);
                     ifo["else"] = std::move(acc);
                     acc = JsonValue(std::move(ifo));
                 }
@@ -1126,19 +1138,15 @@ class SExprParser {
             JsonArray arms;
             for (size_t i = 2; i < node.items.size(); ++i) {
                 const auto& arm = node.items[i];
-                if (arm.kind != SExpr::Kind::List || (arm.items.size() != 2 && arm.items.size() != 3))
-                    throw ValidationError("match arm must be (pat body) or (pat (when guard) body)");
+                if (arm.kind != SExpr::Kind::List || arm.items.size() < 2)
+                    throw ValidationError("match arm must be (pat body...) or (pat (when guard) body...)");
                 JsonObject ao;
                 ao["pat"] = sexpr_to_pattern(arm.items[0]);
-                if (arm.items.size() == 3) {
-                    const auto& g = arm.items[1];
-                    if (g.kind != SExpr::Kind::List || g.items.size() != 2 || g.items[0].text != "when")
-                        throw ValidationError("match guard must be (when cond)");
-                    ao["guard"] = sexpr_to_expr(g.items[1]);
-                    ao["body"] = sexpr_to_expr(arm.items[2]);
-                } else {
-                    ao["body"] = sexpr_to_expr(arm.items[1]);
-                }
+                const auto& g = arm.items[1];  // (when cond) is a guard; (when cond body...) is a statement
+                const bool has_guard = arm.items.size() > 2 && g.kind == SExpr::Kind::List && g.items.size() == 2 &&
+                                       g.items[0].kind == SExpr::Kind::Symbol && g.items[0].text == "when";
+                if (has_guard) ao["guard"] = sexpr_to_expr(g.items[1]);
+                ao["body"] = sexpr_to_body(arm.items, has_guard ? 2 : 1);
                 arms.push_back(JsonValue(std::move(ao)));
             }
             obj["arms"] = JsonValue(std::move(arms));
@@ -1460,10 +1468,10 @@ public:
                         break;
                     }
                 }
-                if (idx != item.items.size() - 1) throw ValidationError("Missing or extra body in " + fn_name);
+                if (idx >= item.items.size()) throw ValidationError("Missing body in " + fn_name);
                 fn_obj["pre"] = JsonValue(std::move(pre));
                 fn_obj["post"] = JsonValue(std::move(post));
-                fn_obj["body"] = sexpr_to_expr(item.items[idx]);
+                fn_obj["body"] = sexpr_to_body(item.items, idx);
                 fns[fn_name] = JsonValue(std::move(fn_obj));
             } else if (head == "test") {
                 if (item.items.size() != 4) throw ValidationError("Invalid test form");

@@ -1,4 +1,4 @@
-// Tersel (formerly AILang) CLI Entrypoint (check, test, run, build, fmt, patch, --version, --help)
+// Tersel (formerly AILang) CLI Entrypoint (check, test, run, build, fmt, fix, patch, --version, --help)
 // Compatible with both g++ (MinGW-w64 / Linux) and MSVC (Visual Studio).
 
 #include "ast.hpp"
@@ -6,6 +6,7 @@
 #include "typecheck.hpp"
 #include "vm.hpp"
 #include "codegen.hpp"
+#include "indent_fix.hpp"
 
 #include <cstdlib>
 #include <filesystem>
@@ -75,13 +76,14 @@ void add_link_arg(const std::string& lk, const std::filesystem::path& base_dir,
 void print_usage(std::ostream& os) {
     os << ailang::tersel_version_string() << "\n"
        << "Usage:\n"
-       << "  tersel <check|test|run|fmt> <file>\n"
+       << "  tersel <check|test|run|fmt|fix> <file>\n"
        << "  tersel build <file> <output_exe> [--link <file_or_lib>] [-l<lib>] [-L<dir>]\n"
        << "  tersel patch <file> <fn_name> <patch_file_or_sexpr>\n"
        << "  tersel --version | --help\n"
        << "\n"
        << "Notes:\n"
-       << "  check/test/run/fmt/patch use the built-in VM and need no C++ compiler.\n"
+       << "  fix repairs unbalanced ')' at line ends from the indentation, if the result passes check.\n"
+       << "  check/test/run/fmt/fix/patch use the built-in VM and need no C++ compiler.\n"
        << "  build (AOT) needs a C++17 compiler: g++ by default, or set TERSEL_CXX\n"
        << "  (e.g. TERSEL_CXX=clang++ or a full path to g++).\n";
 }
@@ -129,6 +131,23 @@ void require_cxx(const std::string& cxx_q, bool from_env) {
     throw std::runtime_error(m.str());
 }
 
+// `tersel fix`: the line-end ')' repair, kept only if the repaired module passes the full check.
+bool find_paren_fix(const std::string& path, const std::string& src, ailang::IndentFix& fix) {
+    fix = ailang::fix_line_end_parens(src);
+    if (fix.edits.empty()) return false;
+    try {
+        ailang::TypeChecker(ailang::load_program_auto(path, fix.text)).validate();
+        return true;
+    } catch (const std::exception&) {
+        return false;
+    }
+}
+
+std::string describe_edit(const ailang::IndentFix::Edit& e) {
+    return "line " + std::to_string(e.line) + ": " + (e.delta > 0 ? "added " : "removed ") +
+           std::to_string(e.delta > 0 ? e.delta : -e.delta) + " ')'";
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -149,12 +168,17 @@ int main(int argc, char** argv) {
     }
     std::string cmd = argv[1];
     std::string path = argv[2];
+    std::string raw;  // file bytes, so that `fix` keeps the line endings
+    std::string src;  // the same with \r\n read as \n
+    bool checked = false;  // errors after this point are not about the source text
     try {
-        std::ifstream ifs(path);
+        std::ifstream ifs(path, std::ios::binary);
         if (!ifs) throw std::runtime_error("Cannot open file: " + path);
         std::ostringstream ss;
         ss << ifs.rdbuf();
-        std::string src = ss.str();
+        raw = ss.str();
+        for (size_t i = 0; i < raw.size(); ++i)
+            if (raw[i] != '\r' || i + 1 >= raw.size() || raw[i + 1] != '\n') src += raw[i];
 
         if (cmd == "patch") {
             if (argc < 5) throw std::runtime_error("Usage: tersel patch <file> <fn_name> <patch_file_or_sexpr>");
@@ -194,7 +218,12 @@ int main(int argc, char** argv) {
 
         ailang::JsonValue prog = ailang::load_program_auto(path, src);
         ailang::TypeChecker(prog).validate();
+        checked = true;
 
+        if (cmd == "fix") {
+            std::cout << "[FIX] nothing to fix: " << path << "\n";
+            return 0;
+        }
         if (cmd == "fmt") {
             // Format the module as written (before `use` resolution and
             // monomorphization), so imported definitions are not inlined and
@@ -283,6 +312,24 @@ int main(int argc, char** argv) {
         }
         return 0;
     } catch (const std::exception& e) {
+        ailang::IndentFix fix;
+        if (!checked && cmd != "patch" && find_paren_fix(path, raw, fix)) {
+            if (cmd == "fix") {
+                std::ofstream ofs(path, std::ios::binary);
+                if (ofs << fix.text && ofs.flush()) {
+                    for (const auto& ed : fix.edits) std::cout << "[FIX] " << describe_edit(ed) << "\n";
+                    std::cout << "[CHECK] OK: " << path << "\n";
+                    return 0;
+                }
+                std::cerr << "[ERROR] Cannot write file: " << path << "\n";
+                return 1;
+            }
+            std::cerr << "[ERROR] " << e.what() << "\n"
+                      << "[HINT] `tersel fix " << path << "` repairs this from the indentation (";
+            for (size_t i = 0; i < fix.edits.size(); ++i) std::cerr << (i ? ", " : "") << describe_edit(fix.edits[i]);
+            std::cerr << ")\n";
+            return 1;
+        }
         std::cerr << "[ERROR] " << e.what() << "\n";
         return 1;
     }

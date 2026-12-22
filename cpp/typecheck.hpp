@@ -29,6 +29,7 @@ struct EnumDef {
 class TypeChecker {
     const JsonValue& prog_;
     std::map<std::string, FnSig> sigs_;
+    mutable std::map<std::string, bool> returns_fresh_;
     std::map<std::string, std::string> aliases_;
     std::map<std::string, StructDef> structs_;
     std::map<std::string, EnumDef> enums_;
@@ -59,7 +60,8 @@ class TypeChecker {
 
     // Whitelist check: true only when expr provably yields a freshly allocated local container
     // (or a variable bound exclusively to one). Everything else (params, struct fields,
-    // nested container elements, function call returns, reassigned aliases) is treated as non-local.
+    // nested container elements, reassigned aliases) is treated as non-local. A call counts when the
+    // function always returns a container it allocated itself.
     bool is_fresh_local_container(const JsonValue& expr, const std::set<std::string>& locals) const {
         if (!expr.is_object() || !expr.has("op")) return false;
         const std::string& op = expr.get("op").as_string();
@@ -69,6 +71,7 @@ class TypeChecker {
             return true;
         }
         if (op == "var") return locals.count(expr.get("name").as_string()) > 0;
+        if (op == "call") return returns_fresh(expr.get("fn").as_string());
         if (op == "if") {
             return is_fresh_local_container(expr.get("then"), locals) &&
                    is_fresh_local_container(expr.get("else"), locals);
@@ -76,7 +79,7 @@ class TypeChecker {
         if (op == "let") {
             auto nl = locals;
             const std::string& nm = expr.get("name").as_string();
-            if (is_fresh_local_container(expr.get("value"), locals)) nl.insert(nm);
+            if (is_fresh_local_container(expr.get("value"), locals) && only_fresh_sets(expr.get("in"), nm)) nl.insert(nm);
             else nl.erase(nm);
             return is_fresh_local_container(expr.get("in"), nl);
         }
@@ -86,6 +89,43 @@ class TypeChecker {
         }
         if (op == "defer_scope") return is_fresh_local_container(expr.get("body"), locals);
         return false;
+    }
+
+    // Does every (= name value) inside expr assign a container that is fresh on its own?
+    bool only_fresh_sets(const JsonValue& expr, const std::string& name) const {
+        if (expr.is_array()) {
+            for (const auto& x : expr.as_array())
+                if (!only_fresh_sets(x, name)) return false;
+            return true;
+        }
+        if (!expr.is_object()) return true;
+        if (expr.has("op") && expr.get("op").is_string() && expr.get("op").as_string() == "set" &&
+            expr.get("name").as_string() == name && !is_fresh_local_container(expr.get("value"), {name}))
+            return false;
+        for (const auto& [_, v] : expr.as_object())
+            if (!only_fresh_sets(v, name)) return false;
+        return true;
+    }
+
+    // Functions whose result is always a container allocated by the call (never a parameter or part of one).
+    bool returns_fresh(const std::string& fn) const {
+        auto it = returns_fresh_.find(fn);
+        if (it != returns_fresh_.end()) return it->second;
+        const auto& fns = prog_.get("functions").as_object();
+        auto def = fns.find(fn);
+        if (def == fns.end()) return false;
+        returns_fresh_[fn] = false;  // recursion: assume not fresh
+        const bool fresh = is_fresh_local_container(def->second.get("body"), {});
+        returns_fresh_[fn] = fresh;
+        return fresh;
+    }
+
+    // Before a loop body: variables that the body may rebind to a non-fresh container stop being local.
+    void drop_rebound_locals(const JsonValue& body) {
+        std::set<std::string> reassigned;
+        collect_set_vars(body, reassigned);
+        for (const auto& rv : reassigned)
+            if (!only_fresh_sets(body, rv)) local_owned_.erase(rv);
     }
 
     void collect_set_vars(const JsonValue& expr, std::set<std::string>& out) const {
@@ -427,7 +467,8 @@ class TypeChecker {
                 throw ValidationError(ctx + ": if cond must be Bool");
             auto tt = check_expr(expr.get("then"), env, allowed_eff, in_loop, ctx + ".then");
             auto et = check_expr(expr.get("else"), env, allowed_eff, in_loop, ctx + ".else");
-            if (tt != et) throw ValidationError(ctx + ": if branches mismatch: " + tt + " vs " + et);
+            if (tt != et) throw ValidationError(ctx + ": if branches mismatch: " + tt + " vs " + et +
+                    (tt == "Void" || et == "Void" ? " (statements are void: leave out the (_ ...) of a cond, or use when)" : ""));
             return tt;
         }
         if (op == "when") {
@@ -470,9 +511,7 @@ class TypeChecker {
         if (op == "while") {
             if (check_expr(expr.get("cond"), env, allowed_eff, in_loop, ctx + ".cond") != "Bool")
                 throw ValidationError(ctx + ": while cond must be Bool");
-            std::set<std::string> reassigned;
-            collect_set_vars(expr.get("body"), reassigned);
-            for (const auto& rv : reassigned) local_owned_.erase(rv);
+            drop_rebound_locals(expr.get("body"));
             check_expr(expr.get("body"), env, allowed_eff, true, ctx + ".body");
             return "Void";
         }
@@ -485,9 +524,7 @@ class TypeChecker {
             auto nenv = env;
             const std::string& lvar = expr.get("var").as_string();
             nenv[lvar] = "Int";
-            std::set<std::string> reassigned;
-            collect_set_vars(expr.get("body"), reassigned);
-            for (const auto& rv : reassigned) local_owned_.erase(rv);
+            drop_rebound_locals(expr.get("body"));
             auto saved_locals = local_owned_;
             local_owned_.erase(lvar);
             check_expr(expr.get("body"), nenv, allowed_eff, true, ctx + ".body");

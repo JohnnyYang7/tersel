@@ -1,0 +1,64 @@
+; v0.8.1: bodies with several items, cond without a default, fresh results of functions
+(mod test_v081_bodies
+  (fn classify ((n i64)) str
+    (val r (% n 3))
+    (cond
+      ((== r 0) (val q (/ n 3)) (fmt "3x{}" q))
+      ((== r 1) "one")
+      (_ (val s "tw") (cat s "o"))))
+
+  (fn run ((cmds (Vec str))) (Vec i64)
+    (var bal 0)
+    (var out (vec_lit i64))
+    (for i 0 (len cmds)
+      (val c (at cmds i))
+      (cond
+        ((== c "add") (+= bal 50))
+        ((== c "refund") (vec_push out bal) (= bal 0))))
+    out)
+
+  (fn first_or ((o (Opt i64)) (d i64)) i64
+    (var seen 0)
+    (match o
+      ((some x) (when (> x 10)) (+= seen 1) (+ x seen))
+      ((some x) (when (> x 5) (+= seen 100)) (+ x seen))
+      (none d)))
+
+  ; always returns a container it allocated, so the result counts as local
+  (fn without ((xs (Vec i64)) (k i64)) (Vec i64)
+    (var out (vec_lit i64))
+    (for i 0 (len xs)
+      (when (!= (at xs i) k) (vec_push out (at xs i))))
+    out)
+
+  (fn rotate ((n i64)) (Vec i64)
+    (var order (vec_lit i64 1 2 3))
+    (for i 0 n
+      (val k (at order 0))
+      (= order (without order k))
+      (vec_push order k))
+    order)
+
+  (fn trailing_binding ((n i64)) i64
+    (var t 0)
+    (for i 0 n
+      (+= t i)
+      (val unused (* i 2)))
+    t)
+
+  (test classify_multi (classify 9) "3x3")
+  (test classify_plain (classify 4) "one")
+  (test classify_default (classify 5) "two")
+  (test cond_no_default (run (vec_lit str "add" "noop" "add" "refund" "refund")) (vec_lit i64 100 0))
+  (test arm_guard (first_or (some 20) 0) 21)
+  (test arm_when_statement (first_or (some 7) 0) 107)
+  (test arm_when_statement_skipped (first_or (some 3) 0) 3)
+  (test arm_none (first_or (none i64) 9) 9)
+  (test fresh_call_result (rotate 4) (vec_lit i64 2 3 1))
+  (test trailing_val (trailing_binding 4) 6)
+  (test guard_value (guard_scope 0) 1100)
+  (fn guard_scope ((n i64)) i64
+    (val a (do (guard (> n 0) 100) (+ n 1)))
+    (+ a 1000))
+  (fn main () i64 (len (rotate 4)))
+  (entry main))

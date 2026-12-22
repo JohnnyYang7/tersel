@@ -88,7 +88,7 @@ g++ -O2 -std=c++17 -static cpp/ailang.cpp -o tersel
 
 ### C++ コンパイラが必要な場面
 
-- `check` / `test` / `run` / `fmt` / `patch` は内蔵 VM で動くため、C++ コンパイラは**不要**です。
+- `check` / `test` / `run` / `fmt` / `fix` / `patch` は内蔵 VM で動くため、C++ コンパイラは**不要**です。
 - `build`（AOT）には実行時に C++17 コンパイラが必要です。既定は `g++` で、環境変数 `TERSEL_CXX` で別のものを指定できます（例: `TERSEL_CXX=clang++`、または `g++` のフルパス）。見つからないときは、ファイルを書き出す前に導入方法を表示して停止します。
 
 ### 実行・検証・整形・AOT コンパイル
@@ -122,13 +122,16 @@ AILANG_MEM_STATS=1 ./tersel run examples/pi_10000_v04.ail
 
 # 関数単位の局所パッチ適用＋型検証＋正規化
 ./tersel patch <file> <fn_name> <patch_file_or_sexpr>
+
+# 行末の `)` の過不足を字下げから直す（生成されたコードには最初に使う）
+./tersel fix <file>
 ```
 
 ---
 
 ## リポジトリ構成
 
-- [SPEC_jp.md](SPEC_jp.md) — Tersel 言語仕様書（対象: v0.8.0）（[English](../../SPEC.md)）
+- [SPEC_jp.md](SPEC_jp.md) — Tersel 言語仕様書（対象: v0.8.1）（[English](../../SPEC.md)）
 - [AGENTS_JP.md](AGENTS_JP.md) — 開発ルール・設計指針（[English](../../AGENTS.md)）
 - `cpp/` — C++17 リファレンス実装（`ast.hpp`, `parser.hpp`, `typecheck.hpp`, `vm.hpp`, `codegen.hpp`, `ailang.cpp`）
 - `examples/` — サンプルコード・ベンチマーク（`test_v04_features.ail`, `test_v05_phase2.ail`, `test_v06_phase3.ail`, `test_v07_mut.ail`, `test_v07_ffi.ail`, `pi_10000_v04.ail` 等）

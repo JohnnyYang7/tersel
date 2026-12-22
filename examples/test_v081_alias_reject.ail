@@ -1,0 +1,6 @@
+; a local that is rebound to a parameter is that parameter: pushing to it needs !(mut)
+(mod test_v081_alias_reject
+  (fn f ((xs (Vec i64))) i64
+    (val a (do (var o (vec_lit i64)) (= o xs) o))
+    (vec_push a 9)
+    (len a)))

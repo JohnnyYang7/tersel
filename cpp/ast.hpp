@@ -15,7 +15,7 @@
 
 // Single source of truth for the Tersel release version (CLI `--version`, AOT header).
 // Release builds may add the commit: -DTERSEL_GIT_REV=\"abc1234\"
-#define TERSEL_VERSION "0.8.0"
+#define TERSEL_VERSION "0.8.1"
 
 namespace ailang {
 

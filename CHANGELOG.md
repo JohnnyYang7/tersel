@@ -7,6 +7,29 @@ Versions before 1.0 may change the language between minor versions. Full details
 
 Prebuilt binaries are attached to [GitHub Releases](https://github.com/JohnnyYang7/tersel/releases) from v0.7.3 on.
 
+## [0.8.1] - 2026-12-22
+
+Less thinking per program: `)` at line ends are repaired by a tool, and code that models naturally write is accepted.
+
+repairbench (11 tasks, 5 trials, n=55 per cell, v0.8.0 → v0.8.1 run side by side, `tersel fix` run by the harness on compile errors): total output tokens fell by 762 ± 118 with Claude Haiku (2386 → 1624), nearly all of it thinking (1745 → 1050). With Claude Sonnet thinking fell by 72 ± 23 (524 → 451) and total output by 102 ± 50 (1038 → 935). First-try passes (47 → 49 and 50 → 54 of 55) and code length did not change beyond noise. All 220 trials ended correct. SPEC is about 18% longer, so each request reads about 1,100 more input tokens. In a separate run that changed only the instructions, more than half of the saving came from the two complete examples now in SPEC §10.
+
+### Added
+- `tersel fix <file>`: repairs missing or extra `)` at line ends from the indentation. It writes the file only if the result passes `check`, and prints each changed line. `check` stays strict; its error carries a `[HINT]` when `fix` would work.
+- A body may hold several items without `do`: `fn`, a `cond` branch and a `match` arm (as `when` and the loops already allowed). `if` branches still take one expression each.
+- `cond` without `(_ ...)` when its branches are statements.
+- A body may end with `val` / `var`; its value is `void`.
+- SPEC §10 "Writing Tersel": layout rules and two complete examples.
+
+### Changed
+- The result of a function that always returns a container it allocated counts as local, so `(= xs (without xs k))` no longer makes a later `vec_push` need `!(mut)`.
+- The `if branches mismatch` error says what to do when one branch is a statement.
+- Source files with CRLF line endings are read the same way on every platform.
+
+### Fixed
+- **Effect check hole**: a local rebound to a parameter inside a nested `do` still counted as local, so a function without `!(mut)` could change its caller's container. This is now a `check` error; such functions need `!(mut)`.
+- SPEC 0.8.0 said `(guard cond fallback)` returns from the function. It ends only the body it is in, whose value becomes `fallback`; at the top of a function body the two are the same. The behavior has not changed.
+- SPEC listed `collect` without its type argument: it is `(collect T)`.
+
 ## [0.8.0] - 2026-12-22
 
 Standard containers, and one meaning for them in the VM and AOT.
@@ -33,7 +56,7 @@ repairbench (11 tasks, 5 trials, n=55 per cell, v0.7.3 → v0.8.0 run side by si
 - AOT: `==` on `Vec` / `Map` / `Set` compared addresses, and nested containers in embedded tests did too.
 - AOT: struct keys did not compile; a struct holding a struct or enum that sorts after it by name did not compile.
 - `(test t (== (f) 1) true)` reported `map::at`; the message now says what form a test takes.
-- SPEC now says which way `(guard cond fallback)` goes: it returns `fallback` when `cond` is false.
+- SPEC now says which way `(guard cond fallback)` goes: the result is `fallback` when `cond` is false.
 - `tersel fmt` prints the shortest `f64` literal that reads back exactly (`0.1`, not `0.10000000000000001`).
 
 ## [0.7.3] - 2026-12-04
@@ -106,6 +129,7 @@ First public release.
 - Bytecode VM with a 16-byte `VMVal` and deterministic reference counting (`leaked=0`), and a C++17 AOT compiler (`tersel build`).
 - `StrBuf` / `fmt`, `tersel fmt`.
 
+[0.8.1]: https://github.com/JohnnyYang7/tersel/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/JohnnyYang7/tersel/compare/v0.7.3...v0.8.0
 [0.7.3]: https://github.com/JohnnyYang7/tersel/compare/v0.7.2...v0.7.3
 [0.7.2]: https://github.com/JohnnyYang7/tersel/compare/v0.7.1...v0.7.2
