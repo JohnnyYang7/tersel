@@ -20,7 +20,7 @@ Small probe programs, run on both backends:
 | `(split "x" "")` | empty `Vec` | split on whitespace |
 | struct `Aa` holding struct `Zz` | works | C++ compile error (declared in name order) |
 | `(< "a" "b")` | `check` error | `check` error |
-| 20,000 `map_put` + 20,000 `map_has` | 13.3 s (linear scan) | not measured |
+| 20,000 `map_put` + 20,000 `map_has` | 1.33 s CPU (linear scan) | not measured |
 
 ## 3. Design
 
@@ -34,17 +34,17 @@ Small probe programs, run on both backends:
 
 ## 4. Results
 
-VM `run` time, v0.7.3 → v0.8.0, runs interleaved on a shared machine:
+VM `run`, median CPU seconds. The PC was busy with other jobs (86-89% load), so this is CPU time rather than wall time, one process at a time, alternating versions:
 
-| Program | v0.7.3 median (s) | v0.8.0 median (s) | runs each |
+| Program | v0.7.3 | v0.8.0 | runs each |
 |---|---|---|---|
-| `pi_10000_v04.ail` | 8.975 | 8.768 | 3 |
-| `primes_1000.compact.ail` | 0.046 | 0.052 | 7 |
-| 2,000,000 `madd` on 8 `i64` keys | 0.215 | 0.178 | 5 |
-| 2,000,000 `madd` on 8 `str` keys | 0.313 | 0.340 | 5 |
-| 20,000 `map_put` + 20,000 `map_has` | 13.3 | 0.20 | 1 |
+| `pi_10000_v04.ail` | 7.78 | 7.91 | 3 |
+| `primes_1000.compact.ail` | 0.03 | 0.05 | 15 |
+| 2,000,000 `madd` on 8 `i64` keys | 0.20 | 0.17 | 9 |
+| 2,000,000 `madd` on 8 `str` keys | 0.28 | 0.31 | 9 |
+| 20,000 `map_put` + 20,000 `map_has` | 1.33 | 0.05 | 3 |
 
-Only the last row is a clear change; the others are within what a busy machine produces.
+Only the last row is a clear change (about 28 times faster). The CPU clock ticks every 0.016 s, so the short rows cannot show small differences.
 
 Reference solutions (approximate tokens, whitespace excluded; all pass 13/13 cases):
 

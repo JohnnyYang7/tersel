@@ -22,7 +22,7 @@ repairbench (11 tasks, 5 trials, n=55 per cell, v0.7.3 → v0.8.0 run side by si
 
 ### Changed
 - `Map` keys and `Set` elements must be ordered types; anything else is now a `check` error. Such programs already failed to compile, or compared by address, in `tersel build`.
-- `Map` / `Set` in the VM are balanced trees instead of linear scans: 20,000 inserts plus 20,000 lookups went from 13.3 s to 0.2 s on a busy machine.
+- `Map` / `Set` in the VM are balanced trees instead of linear scans: 20,000 inserts plus 20,000 lookups went from 1.33 s to 0.05 s of CPU time.
 - `==` on composites containing `f64` is exact in the VM, as in AOT. The 1e-9 tolerance now applies only to embedded `test` cases, at any depth, in both.
 - A function defined in a module wins over a built-in of the same name, so existing programs that define `parse_int` or `keys` keep working. (Calling such a function from *another* module through `use` now reaches the built-in; rename it.)
 - `split` with an empty separator is a runtime error. The VM returned an empty `Vec` and AOT split on whitespace; use `fields` for whitespace.
