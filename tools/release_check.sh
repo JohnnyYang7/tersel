@@ -20,7 +20,7 @@ if [ "$got" != "$want" ]; then
   echo "version mismatch: binary reports $got, tag is $TAG (update TERSEL_VERSION in cpp/ast.hpp)"; exit 1
 fi
 
-"$TERSEL" guide | tr -d '\r' | diff -q - <(tr -d '\r' < GUIDE.md) || { echo "cpp/guide.hpp is not GUIDE.md: run tools/gen_guide.py"; exit 1; }
+[ "$("$TERSEL" guide | tr -d '\r')" = "$(tr -d '\r' < GUIDE.md)" ] || { echo "cpp/guide.hpp is not GUIDE.md: run tools/gen_guide.py"; exit 1; }
 
 export AILANG_MEM_STATS=1
 for f in examples/math_and_text.ail.json examples/primes_1000.compact.ail examples/pi_10000.compact.ail \
