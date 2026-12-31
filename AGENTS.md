@@ -38,7 +38,8 @@ Before adding any syntax, opcode, or built-in:
 |---|---|
 | [README.md](README.md) | Project overview, benchmarks, quick start ([日本語](Document/jp/README_jp.md)) |
 | [CHANGELOG.md](CHANGELOG.md) | Changes per version ([日本語](Document/jp/CHANGELOG_jp.md)) |
-| [SPEC.md](SPEC.md) | Tersel language specification (target: v0.8.2) ([日本語](Document/jp/SPEC_jp.md)) |
+| [SPEC.md](SPEC.md) | Tersel language specification (target: v0.8.3) ([日本語](Document/jp/SPEC_jp.md)) |
+| [GUIDE.md](GUIDE.md) | Short guide for models that write Tersel, printed by `tersel guide`. After a change run `python tools/gen_guide.py` and rebuild |
 | [Document/01_primes_1000.md](Document/01_primes_1000.md) | Report #1: S-expr & C++ AOT baseline ([日本語](Document/jp/01_primes_1000_jp.md)) |
 | [Document/02_pi_10000.md](Document/02_pi_10000.md) | Report #2: `BytecodeVM` & deterministic RC ([日本語](Document/jp/02_pi_10000_jp.md)) |
 | [Document/03_language_spec_plan.md](Document/03_language_spec_plan.md) | Report #3: 10-language survey & v0.4–v1.0 roadmap ([日本語](Document/jp/03_language_spec_plan_jp.md)) |

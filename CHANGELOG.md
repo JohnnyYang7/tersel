@@ -7,6 +7,35 @@ Versions before 1.0 may change the language between minor versions. Full details
 
 Prebuilt binaries are attached to [GitHub Releases](https://github.com/JohnnyYang7/tersel/releases) from v0.7.3 on.
 
+## [0.8.3] - 2026-12-31
+
+A short guide for models replaces the specification in the prompt, and code that models naturally write is accepted. Fixes crashes and differences between the VM and AOT, found by a new type and value fuzzer.
+
+repairbench on eight new tasks, used only for this comparison (6 trials, n=48 per cell, run side by side, both with v0.8.3 before the last fixes): giving the model `tersel guide` (6 KB) instead of SPEC.md (18 KB) cut the input of a request from about 9,900 to 4,200 tokens. Claude Sonnet wrote 254 ± 40 fewer output tokens (929 → 675); its first replies passed 46 of 48 times (48 with SPEC). Claude Haiku passed at the first try 48 of 48 times (38 with SPEC), with no clear change in output (1917 → 1730, -187 ± 123). All 192 trials ended correct. On the 20 older tasks Sonnet gained as much, but Haiku's output rose by 327 ± 129 on nine of them: with the short text it thinks before nearly every reply.
+
+### Added
+- `tersel guide` prints [GUIDE.md](GUIDE.md), the short language guide for prompts.
+- `(at s i)` on a `str` gives the byte at `i` as a 1-byte `str`, so pipelines over a `str` work too. It passed `check` before and then crashed the VM.
+- `tools/type_fuzz.py`: calls every built-in with combinations of argument types and values, and compares the results of the VM and AOT.
+
+### Changed
+- Changing a container inside a local container, as in `(vec_push (at g i) x)`, needs no `!(mut)` when the function allocated everything it stored there.
+- The body of a `lam` may hold several items, and any body may consist of a single `val` / `var`.
+- `<<` and `>>` by an amount outside 0..63 is a runtime error. The result differed between the VM and AOT.
+- `(clamp x lo hi)` is `(max lo (min x hi))` in AOT too when `lo > hi`. `pow` on integers wraps on overflow and takes logarithmic time.
+- `check` rejects an `entry` function that takes parameters. `run` called it with missing arguments.
+- An unknown format in `pack` / `unpack` is a runtime error. It was read as 8 bytes.
+- Clearer errors for `(- x)`, a bare `none`, and `val` / `var` in an `if` branch. AOT programs report runtime errors in the words of the VM.
+
+### Fixed
+- AOT: `bytes_set` and `unpack` did not check bounds and could write or read outside the buffer.
+- AOT: a program with several `sort_by` calls could fail to build with g++ on x86-64, because a generated name (`__k8`) is a macro there. `at` on a `strv` or on a slice of a `(Vec str)` did not build.
+- AOT: a function with a local variable called `result` could return 0 instead of its value, and one with a parameter called `result` did not build.
+- AOT: names with characters that C++ does not allow, such as `leap?` or `day-no`, build.
+- AOT: `break`, `continue` and `?` work inside a `match` and inside the value of `val`, `var` and `=`.
+- A `void` expression inside a value, such as `(tup (put v 0 1) 2)` or `(some (sort v))`, is an error in `check`. It broke the AOT build.
+- `slice_of` on `bytes` or on another slice is an error in `check`. It crashed the VM or read the wrong container.
+
 ## [0.8.2] - 2026-12-22
 
 Bug fixes in the VM and AOT, found by having models solve nine new tasks. Upgrading is recommended: two of the bugs give wrong results or crash correct programs.
@@ -148,6 +177,7 @@ First public release.
 - Bytecode VM with a 16-byte `VMVal` and deterministic reference counting (`leaked=0`), and a C++17 AOT compiler (`tersel build`).
 - `StrBuf` / `fmt`, `tersel fmt`.
 
+[0.8.3]: https://github.com/JohnnyYang7/tersel/compare/v0.8.2...v0.8.3
 [0.8.2]: https://github.com/JohnnyYang7/tersel/compare/v0.8.1...v0.8.2
 [0.8.1]: https://github.com/JohnnyYang7/tersel/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/JohnnyYang7/tersel/compare/v0.7.3...v0.8.0

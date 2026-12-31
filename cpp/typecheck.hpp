@@ -140,9 +140,215 @@ class TypeChecker {
         for (const auto& [_, v] : expr.as_object()) collect_set_vars(v, out);
     }
 
+    // ---- Ownership of nested containers (v0.8.3) ----
+    // (vec_push (at g i) x) needs no !(mut) when g and everything ever stored in g were allocated by this
+    // function. For each `let` of a function the analysis below decides, over the whole body:
+    //   fresh: the variable only ever holds containers allocated here
+    //   deep:  the elements it holds are allocated here too
+    // Both start as true and are dropped until nothing changes. It is used only for containers whose
+    // elements are containers of plain values, so the elements themselves can hold no foreign container.
+    struct Sym { bool fresh = true, deep = true; };
+    using SymEnv = std::map<std::string, const JsonValue*>;  // name -> its `let` node, or null
+    mutable std::map<const JsonValue*, Sym> syms_;
+    mutable size_t sym_drops_ = 0;
+    mutable std::map<std::string, bool> returns_deep_;
+    std::map<std::string, const JsonValue*> cur_syms_;
+    std::set<std::string> nested_vars_;  // variables whose type is nested_container()
+
+    bool holds_ref(const std::string& t, int depth = 0) const {
+        if (depth > 16 || is_ref_container_type(t)) return true;
+        if (auto s = structs_.find(t); s != structs_.end()) {
+            for (const auto& f : s->second.fields) if (holds_ref(f.second, depth + 1)) return true;
+            return false;
+        }
+        if (auto e = enums_.find(t); e != enums_.end()) {
+            for (const auto& v : e->second.variants)
+                for (const auto& vt : v.types) if (holds_ref(vt, depth + 1)) return true;
+            return false;
+        }
+        for (const auto& a : compound_args(t)) if (holds_ref(a, depth + 1)) return true;
+        return false;
+    }
+
+    // Vec, Arr or Map of containers of plain values
+    bool nested_container(const std::string& t) const {
+        const auto a = compound_args(t);
+        std::string et;
+        if ((is_compound_of(t, "Vec") || is_compound_of(t, "Arr")) && !a.empty()) et = a[0];
+        else if (is_compound_of(t, "Map") && a.size() == 2) et = a[1];
+        if (et.empty() || !is_ref_container_type(et)) return false;
+        for (const auto& x : compound_args(et)) if (holds_ref(x)) return false;
+        return true;
+    }
+
+    static const JsonValue* sym_of(const JsonValue& var, const SymEnv& env) {
+        auto it = env.find(var.get("name").as_string());
+        return it == env.end() ? nullptr : it->second;
+    }
+
+    static SymEnv with_sym(SymEnv env, const std::string& name, const JsonValue* node) {
+        env[name] = node;
+        return env;
+    }
+
+    bool sym_fresh(const JsonValue& e, const SymEnv& env) const {
+        if (!e.is_object() || !e.has("op")) return false;
+        const std::string& op = e.get("op").as_string();
+        if (op == "var") { const auto* s = sym_of(e, env); return s && syms_[s].fresh; }
+        if (op == "if") return sym_fresh(e.get("then"), env) && sym_fresh(e.get("else"), env);
+        if (op == "let") return sym_fresh(e.get("in"), with_sym(env, e.get("name").as_string(), &e));
+        if (op == "seq") return !e.get("steps").as_array().empty() && sym_fresh(e.get("steps").as_array().back(), env);
+        if (op == "defer_scope") return sym_fresh(e.get("body"), env);
+        return is_fresh_local_container(e, {});  // constructors and calls
+    }
+
+    bool sym_deep(const JsonValue& e, const SymEnv& env) const {
+        if (!e.is_object() || !e.has("op")) return false;
+        const std::string& op = e.get("op").as_string();
+        if (op == "var") { const auto* s = sym_of(e, env); return s && syms_[s].deep; }
+        if (op == "if") return sym_deep(e.get("then"), env) && sym_deep(e.get("else"), env);
+        if (op == "let") return sym_deep(e.get("in"), with_sym(env, e.get("name").as_string(), &e));
+        if (op == "seq") return !e.get("steps").as_array().empty() && sym_deep(e.get("steps").as_array().back(), env);
+        if (op == "defer_scope") return sym_deep(e.get("body"), env);
+        if (op == "vec_lit" || op == "arr_fixed") {
+            for (const auto& x : e.get("items").as_array()) if (!sym_fresh(x, env)) return false;
+            return true;
+        }
+        if (op == "vec_new") return sym_fresh(e.get("init"), env);
+        if (op == "map_new") return true;
+        if (op == "call") return returns_deep(e.get("fn").as_string());
+        return false;
+    }
+
+    // Variables that the value of e may be
+    void sym_tails(const JsonValue& e, const SymEnv& env, std::vector<const JsonValue*>& out) const {
+        if (!e.is_object() || !e.has("op")) return;
+        const std::string& op = e.get("op").as_string();
+        if (op == "var") { if (const auto* s = sym_of(e, env)) out.push_back(s); }
+        else if (op == "if") { sym_tails(e.get("then"), env, out); sym_tails(e.get("else"), env, out); }
+        else if (op == "let") sym_tails(e.get("in"), with_sym(env, e.get("name").as_string(), &e), out);
+        else if (op == "seq") { if (!e.get("steps").as_array().empty()) sym_tails(e.get("steps").as_array().back(), env, out); }
+        else if (op == "defer_scope") sym_tails(e.get("body"), env, out);
+        else if (op == "match") for (const auto& arm : e.get("arms").as_array()) sym_tails(arm.get("body"), arm_env(arm, env), out);
+    }
+
+    static SymEnv arm_env(const JsonValue& arm, SymEnv env) {
+        const auto& pat = arm.get("pat");
+        if (pat.get("kind").as_string() == "var") env[pat.get("name").as_string()] = nullptr;
+        if (pat.has("binds")) for (const auto& b : pat.get("binds").as_array()) env[b.as_string()] = nullptr;
+        return env;
+    }
+
+    void sym_drop(bool& flag) const { if (flag) { flag = false; ++sym_drops_; } }
+
+    // `s` takes the value of `value`: the variables it may be become aliases of s
+    void sym_assign(const JsonValue* s, const JsonValue& value, const SymEnv& env) const {
+        Sym& y = syms_[s];
+        if (!sym_fresh(value, env)) sym_drop(y.fresh);
+        if (!sym_deep(value, env)) sym_drop(y.deep);
+        std::vector<const JsonValue*> from;
+        sym_tails(value, env, from);
+        for (const auto* a : from) if (!y.deep) sym_drop(syms_[a].deep);
+    }
+
+    void sym_walk(const JsonValue& e, const SymEnv& env) const {
+        if (e.is_array()) { for (const auto& x : e.as_array()) sym_walk(x, env); return; }
+        if (!e.is_object()) return;
+        const std::string op = e.has("op") && e.get("op").is_string() ? e.get("op").as_string() : "";
+        auto drop_deep = [&](const JsonValue& target) {
+            std::vector<const JsonValue*> t;
+            sym_tails(target, env, t);
+            for (const auto* a : t) sym_drop(syms_[a].deep);
+        };
+        if (op == "let") {
+            sym_walk(e.get("value"), env);
+            sym_assign(&e, e.get("value"), env);
+            sym_walk(e.get("in"), with_sym(env, e.get("name").as_string(), &e));
+            return;
+        }
+        if (op == "match") {
+            sym_walk(e.get("target"), env);
+            for (const auto& arm : e.get("arms").as_array()) {
+                if (arm.get("pat").get("kind").as_string() == "var") drop_deep(e.get("target"));
+                sym_walk(arm, arm_env(arm, env));
+            }
+            return;
+        }
+        if (op == "set") {
+            if (const auto* s = sym_of(e, env)) sym_assign(s, e.get("value"), env);
+        } else if (op == "vec_push" || op == "heap_push" || op == "arr_set" || op == "map_put") {
+            if (!sym_fresh(e.get("val"), env)) drop_deep(e.get(op == "arr_set" ? "arr" : op == "map_put" ? "map" : "vec"));
+        } else if (op == "call") {
+            // A !(mut) function may store one argument inside another
+            auto sig = sigs_.find(e.get("fn").as_string());
+            if (sig != sigs_.end() && sig->second.effects.count("mut")) {
+                const auto& args = e.get("args").as_array();
+                const auto& ps = sig->second.params;
+                for (size_t i = 0; i < args.size() && i < ps.size(); ++i)
+                    for (size_t j = 0; j < args.size() && j < ps.size(); ++j)
+                        if (i != j && holds_ref(ps[j].second) &&
+                            !(sym_fresh(args[j], env) && (!nested_container(ps[j].second) || sym_deep(args[j], env))))
+                            drop_deep(args[i]);
+            }
+        }
+        for (const auto& [_, v] : e.as_object()) sym_walk(v, env);
+    }
+
+    void analyze_ownership(const JsonValue& body) const {
+        for (size_t before = sym_drops_ + 1; before != sym_drops_;) {
+            before = sym_drops_;
+            sym_walk(body, {});
+        }
+    }
+
+    // Functions whose result holds only containers allocated by the call
+    bool returns_deep(const std::string& fn) const {
+        auto it = returns_deep_.find(fn);
+        if (it != returns_deep_.end()) return it->second;
+        const auto& fns = prog_.get("functions").as_object();
+        auto def = fns.find(fn);
+        if (def == fns.end()) return false;
+        returns_deep_[fn] = false;  // recursion: assume not
+        const JsonValue& body = def->second.get("body");
+        analyze_ownership(body);
+        const bool deep = sym_deep(body, {});
+        returns_deep_[fn] = deep;
+        return deep;
+    }
+
+    bool is_deep_var(const JsonValue& e) const {
+        if (!e.is_object() || !e.has("op") || e.get("op").as_string() != "var") return false;
+        const std::string& n = e.get("name").as_string();
+        auto it = cur_syms_.find(n);
+        return local_owned_.count(n) && nested_vars_.count(n) && it != cur_syms_.end() && syms_[it->second].deep;
+    }
+
+    // A !(mut) function may change the elements of this argument, so they must be local as well
+    bool is_deep_arg(const JsonValue& e) const {
+        if (e.has("op") && e.get("op").as_string() == "var") return is_deep_var(e);
+        SymEnv env;
+        for (const auto& [n, node] : cur_syms_) if (local_owned_.count(n)) env[n] = node;
+        return sym_deep(e, env);
+    }
+
+    // An element of a container that is_deep_var
+    bool is_owned_element(const JsonValue& e) const {
+        if (!e.is_object() || !e.has("op")) return false;
+        const std::string& op = e.get("op").as_string();
+        return (op == "arr_get" && is_deep_var(e.get("arr"))) || (op == "vec_pop" && is_deep_var(e.get("arg")));
+    }
+
+    bool is_owned(const JsonValue& e) const { return is_fresh_local_container(e, local_owned_) || is_owned_element(e); }
+
+    void bind_owned(const std::string& name, bool owned, const JsonValue* node = nullptr, const std::string& type = "") {
+        if (owned) local_owned_.insert(name); else local_owned_.erase(name);
+        if (node) cur_syms_[name] = node; else cur_syms_.erase(name);
+        if (nested_container(type)) nested_vars_.insert(name); else nested_vars_.erase(name);
+    }
+
     void require_mut_if_nonlocal(const JsonValue& target, const std::set<std::string>& allowed_eff,
                                  const std::string& op, const std::string& ctx) const {
-        if (!is_fresh_local_container(target, local_owned_) && !allowed_eff.count("mut")) {
+        if (!is_owned(target) && !allowed_eff.count("mut")) {
             throw ValidationError(ctx + ": '" + op + "' on non-local container requires 'mut' effect");
         }
     }
@@ -187,7 +393,14 @@ class TypeChecker {
                                   short_type_name(t));
     }
 
+    // void is not a value, so no container, tuple, Opt or Res can hold it
+    static bool holds_void(const std::string& t) {
+        for (const auto& a : compound_args(t)) if (a == "Void" || holds_void(a)) return true;
+        return false;
+    }
+
     bool is_valid_type(const std::string& t) const {
+        if (holds_void(t)) return false;
         if (prim_types_.count(t) || structs_.count(t) || enums_.count(t)) return true;
         auto args = compound_args(t);
         if (is_compound_of(t, "Vec") && args.size() == 1) return is_valid_type(args[0]);
@@ -256,6 +469,13 @@ class TypeChecker {
 
     std::string check_expr(const JsonValue& expr, const std::map<std::string, std::string>& env,
                            const std::set<std::string>& allowed_eff, bool in_loop, const std::string& ctx) {
+        std::string t = check_op(expr, env, allowed_eff, in_loop, ctx);
+        if (holds_void(t)) throw ValidationError(ctx + ": a void expression cannot be part of a value of type " + t);
+        return t;
+    }
+
+    std::string check_op(const JsonValue& expr, const std::map<std::string, std::string>& env,
+                         const std::set<std::string>& allowed_eff, bool in_loop, const std::string& ctx) {
         if (!expr.is_object() || !expr.has("op")) throw ValidationError(ctx + ": missing 'op'");
         const std::string& op = expr.get("op").as_string();
 
@@ -273,7 +493,7 @@ class TypeChecker {
         if (op == "var") {
             const std::string& name = expr.get("name").as_string();
             auto it = env.find(name);
-            if (it == env.end()) throw ValidationError(ctx + ": undefined var '" + name + "'");
+            if (it == env.end()) throw ValidationError(ctx + ": undefined var '" + name + "'" + (name == "none" ? " (write (none T), with the element type)" : ""));
             return it->second;
         }
         if (op == "let") {
@@ -283,10 +503,13 @@ class TypeChecker {
             auto nenv = env;
             nenv[name] = vt;
             auto saved_locals = local_owned_;
-            if (is_fresh_local_container(expr.get("value"), saved_locals)) local_owned_.insert(name);
-            else local_owned_.erase(name);
+            auto saved_syms = cur_syms_;
+            auto saved_nested = nested_vars_;
+            bind_owned(name, is_owned(expr.get("value")), &expr, vt);
             std::string res = check_expr(expr.get("in"), nenv, allowed_eff, in_loop, ctx + ".in");
             local_owned_ = std::move(saved_locals);
+            cur_syms_ = std::move(saved_syms);
+            nested_vars_ = std::move(saved_nested);
             return res;
         }
         if (op == "defer_scope") {
@@ -489,7 +712,7 @@ class TypeChecker {
             if (it == env.end()) throw ValidationError(ctx + ": undefined var in set '" + name + "'");
             std::string vt = check_expr(expr.get("value"), env, allowed_eff, in_loop, ctx + ".value");
             if (vt != it->second) throw ValidationError(ctx + ": set type mismatch for '" + name + "'");
-            if (!is_fresh_local_container(expr.get("value"), local_owned_)) {
+            if (!is_owned(expr.get("value"))) {
                 local_owned_.erase(name);
             }
             return "Void";
@@ -607,7 +830,7 @@ class TypeChecker {
                 !is_int_type(check_expr(expr.get("end"), env, allowed_eff, in_loop, ctx + ".end")))
                 throw ValidationError(ctx + ": slice_of start/end must be Int");
             std::string et = container_elem_type(st);
-            if (et.empty() || st == "Str" || st == "StrView")
+            if (et.empty() || st == "Str" || st == "Bytes" || st == "StrView" || is_compound_of(st, "Slice"))
                 throw ValidationError(ctx + ": slice_of unsupported for " + st);
             return "(Slice " + et + ")";
         }
@@ -741,6 +964,8 @@ class TypeChecker {
                 const std::string& pkind = pat.get("kind").as_string();
                 auto nenv = env;
                 auto saved_locals = local_owned_;
+                auto saved_syms = cur_syms_;
+                auto saved_nested = nested_vars_;
                 bool has_guard = arm.has("guard");
 
                 if (pkind == "_") {
@@ -748,8 +973,7 @@ class TypeChecker {
                 } else if (pkind == "var") {
                     const std::string& bname = pat.get("name").as_string();
                     nenv[bname] = tt;
-                    if (is_fresh_local_container(expr.get("target"), saved_locals)) local_owned_.insert(bname);
-                    else local_owned_.erase(bname);
+                    bind_owned(bname, is_fresh_local_container(expr.get("target"), saved_locals));
                     if (!has_guard) has_wildcard = true;
                 } else if (pkind == "none") {
                     if (!is_compound_of(tt, "Opt")) throw ValidationError(ctx + ": 'none' pattern on non-Opt");
@@ -768,14 +992,15 @@ class TypeChecker {
                         if (!is_compound_of(tt, "Opt") || binds.size() != 1)
                             throw ValidationError(ctx + ": invalid 'some' pattern");
                         nenv[binds[0].as_string()] = compound_args(tt)[0];
-                        local_owned_.erase(binds[0].as_string());
+                        const auto& tg = expr.get("target");
+                        bind_owned(binds[0].as_string(), tg.get("op").as_string() == "map_get" && is_deep_var(tg.get("map")));
                         if (!has_guard) covered_some = true;
                     } else if (cname == "ok" || cname == "err") {
                         if (!is_compound_of(tt, "Res") || binds.size() != 1)
                             throw ValidationError(ctx + ": invalid '" + cname + "' pattern");
                         auto ra = compound_args(tt);
                         nenv[binds[0].as_string()] = (cname == "ok") ? ra[0] : ra[1];
-                        local_owned_.erase(binds[0].as_string());
+                        bind_owned(binds[0].as_string(), false);
                         if (!has_guard) {
                             if (cname == "ok") covered_ok = true;
                             else covered_err = true;
@@ -794,7 +1019,7 @@ class TypeChecker {
                                     throw ValidationError(ctx + ": pattern binding count mismatch for " + vname);
                                 for (size_t b = 0; b < binds.size(); ++b) {
                                     nenv[binds[b].as_string()] = v.types[b];
-                                    local_owned_.erase(binds[b].as_string());
+                                    bind_owned(binds[b].as_string(), false);
                                 }
                                 if (!has_guard) covered_variants.insert(vname);
                                 break;
@@ -809,6 +1034,8 @@ class TypeChecker {
                 }
                 std::string bt = check_expr(arm.get("body"), nenv, allowed_eff, in_loop, ctx + ".body");
                 local_owned_ = std::move(saved_locals);
+                cur_syms_ = std::move(saved_syms);
+                nested_vars_ = std::move(saved_nested);
                 if (ret_t.empty()) ret_t = bt;
                 else if (ret_t != bt) throw ValidationError(ctx + ": match branch type mismatch");
             }
@@ -1022,7 +1249,9 @@ class TypeChecker {
         if (op == "call") {
             const std::string& fn = expr.get("fn").as_string();
             auto it = sigs_.find(fn);
-            if (it == sigs_.end()) throw ValidationError(ctx + ": unknown fn '" + fn + "'");
+            if (it == sigs_.end())
+                throw ValidationError(ctx + ": unknown fn '" + fn + "'" +
+                                      (fn == "val" || fn == "var" ? " (a binding stands directly in a body; in an `if` branch write (do ...))" : ""));
             const auto& args = expr.get("args").as_array();
             if (args.size() != it->second.params.size()) throw ValidationError(ctx + ": arg count mismatch");
             for (size_t i = 0; i < args.size(); ++i) {
@@ -1037,7 +1266,8 @@ class TypeChecker {
                     for (size_t i = 0; i < args.size(); ++i) {
                         if (type_may_contain_ref(it->second.params[i].second)) {
                             has_ref_param = true;
-                            if (!is_fresh_local_container(args[i], local_owned_)) {
+                            const std::string& pt = it->second.params[i].second;
+                            if (!is_owned(args[i]) || (nested_container(pt) && !is_deep_arg(args[i]))) {
                                 all_refs_local = false;
                                 break;
                             }
@@ -1095,13 +1325,13 @@ public:
         }
         for (const auto& [name, sd] : structs_) {
             for (const auto& f : sd.fields) {
-                if (!is_valid_type(f.second)) throw ValidationError("Invalid field type in struct " + name + ": " + f.second);
+                if (!is_valid_type(f.second) || f.second == "Void") throw ValidationError("Invalid field type in struct " + name + ": " + f.second);
             }
         }
         for (const auto& [name, ed] : enums_) {
             for (const auto& v : ed.variants) {
                 for (const auto& vt : v.types) {
-                    if (!is_valid_type(vt)) throw ValidationError("Invalid variant type in enum " + name + ": " + vt);
+                    if (!is_valid_type(vt) || vt == "Void") throw ValidationError("Invalid variant type in enum " + name + ": " + vt);
                 }
             }
         }
@@ -1172,6 +1402,7 @@ public:
                         throw ValidationError(name + ".pre must be Bool");
             }
             local_owned_.clear();
+            analyze_ownership(def.get("body"));
             std::string body_t = check_expr(def.get("body"), env, sig.effects, false, name + ".body");
             if (sig.returns != "Void" && body_t != sig.returns)
                 throw ValidationError(name + ".body return type mismatch: expected " + sig.returns + ", got " + body_t);
@@ -1185,6 +1416,12 @@ public:
             }
         }
         local_owned_.clear();
+        if (prog_.has("entry")) {
+            const std::string& entry = prog_.get("entry").as_string();
+            auto it = sigs_.find(entry);
+            if (it == sigs_.end()) throw ValidationError("entry: unknown fn '" + entry + "'");
+            if (!it->second.params.empty()) throw ValidationError("entry: '" + entry + "' takes parameters; the entry function has none");
+        }
         if (prog_.has("tests")) {
             for (const auto& tc : prog_.get("tests").as_array()) {
                 const std::string& callee = tc.get("call").as_string();
@@ -1207,7 +1444,7 @@ public:
                 std::map<std::string, std::string> penv;
                 for (const auto& p : pr.get("params").as_array()) {
                     std::string pt = resolve_type(p.get("type").as_string());
-                    if (!is_valid_type(pt)) throw ValidationError("Invalid prop param type: " + pt);
+                    if (!is_valid_type(pt) || pt == "Void") throw ValidationError("Invalid prop param type: " + pt);
                     penv[p.get("name").as_string()] = pt;
                 }
                 if (check_expr(pr.get("body"), penv, {}, false, "prop." + pr.get("name").as_string()) != "Bool")

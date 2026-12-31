@@ -1,0 +1,45 @@
+; v0.8.3: changing an element of a container needs no !(mut) when the function allocated both
+(mod test_v083_nested_own
+  (fn adjacency ((n i64) (edges (Vec i64))) (Vec (Vec i64))
+    (var adj (vec_lit (Vec i64)))
+    (for i 0 n (vec_push adj (vec_lit i64)))
+    (for e 0 (/ (len edges) 2)
+      (vec_push (at adj (at edges (* 2 e))) (at edges (+ (* 2 e) 1))))
+    adj)
+
+  (fn grid_sum ((w i64) (h i64)) i64
+    (var g (vec_lit (Vec i64)))
+    (for y 0 h
+      (var row (vec_new i64 w y))
+      (vec_push g row))
+    (val first (at g 0))
+    (put first 0 100)
+    (|> g (each (lam (r) (vec_push r 1))))
+    (var t 0)
+    (|> g (each (lam (r) (+= t (|> r (sum))))))
+    t)
+
+  (fn groups ((ws (Vec str))) (Vec str)
+    (var m (map_new str (Vec str)))
+    (var ws2 (vec_lit str))
+    (for i 0 (len ws)
+      (val w (at ws i))
+      (val k (at w 0))
+      (when (not (map_has m k)) (map_put m k (vec_lit str)))
+      (match (map_get m k) ((some v) (vec_push v w)) (none (vec_push ws2 w))))
+    (var out (vec_lit str))
+    (|> (keys m) (each (lam (k) (match (map_get m k) ((some v) (vec_push out (join v "+"))) (none (vec_push out ""))))))
+    out)
+
+  (fn bump ((g (Vec (Vec i64)))) void !(mut) (put (at g 0) 0 7))
+  (fn use_bump () i64
+    (var g (adjacency 1 (vec_lit i64 0 5)))
+    (bump g)
+    (at (at g 0) 0))
+
+  (test t_adj (adjacency 3 (vec_lit i64 0 1 0 2 2 1)) (vec_lit (Vec i64) (vec_lit i64 1 2) (vec_lit i64) (vec_lit i64 1)))
+  (test t_grid (grid_sum 2 3) 109)
+  (test t_groups (groups (vec_lit str "ab" "b" "ac")) (vec_lit str "ab+ac" "b"))
+  (test t_bump (use_bump) 7)
+  (fn main () i64 (grid_sum 2 3))
+  (entry main))

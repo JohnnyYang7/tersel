@@ -125,13 +125,17 @@ AILANG_MEM_STATS=1 ./tersel run examples/pi_10000_v04.ail
 
 # 行末の `)` の過不足を字下げから直す（生成されたコードには最初に使う）
 ./tersel fix <file>
+
+# モデルのプロンプトに入れる短い手引きを表示する
+./tersel guide
 ```
 
 ---
 
 ## リポジトリ構成
 
-- [SPEC_jp.md](SPEC_jp.md) — Tersel 言語仕様書（対象: v0.8.2）（[English](../../SPEC.md)）
+- [SPEC_jp.md](SPEC_jp.md) — Tersel 言語仕様書（対象: v0.8.3）（[English](../../SPEC.md)）
+- [GUIDE.md](../../GUIDE.md) — Tersel を書くモデル向けの短い手引き（英語。`tersel guide`）
 - [AGENTS_JP.md](AGENTS_JP.md) — 開発ルール・設計指針（[English](../../AGENTS.md)）
 - `cpp/` — C++17 リファレンス実装（`ast.hpp`, `parser.hpp`, `typecheck.hpp`, `vm.hpp`, `codegen.hpp`, `ailang.cpp`）
 - `examples/` — サンプルコード・ベンチマーク（`test_v04_features.ail`, `test_v05_phase2.ail`, `test_v06_phase3.ail`, `test_v07_mut.ail`, `test_v07_ffi.ail`, `pi_10000_v04.ail` 等）

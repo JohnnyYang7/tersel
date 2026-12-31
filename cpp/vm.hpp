@@ -58,7 +58,7 @@ enum class BuiltinId : uint16_t {
     SIN_F, COS_F, TAN_F, EXP_F, LOG_F, FLOOR_F, CEIL_F, ROUND_F,
     TRIM_S,
     VEC_NEW, VEC_LIT, VEC_PUSH, VEC_POP, VEC_GET, VEC_SET, VEC_LEN,
-    SLICE_OF, STRV_OF, SLICE_GET, SLICE_LEN,
+    SLICE_OF, STRV_OF, SLICE_GET, SLICE_LEN, STR_AT,
     OBJ_NEW, OBJ_GET, OBJ_SET_COW,
     SUM_NEW, SUM_TAG, SUM_FIELD,
     MAP_NEW, MAP_GET, MAP_PUT, MAP_HAS, MAP_DEL, MAP_MADD, MAP_LEN,
@@ -120,6 +120,24 @@ struct BytecodeFunc {
 struct StrSlot { std::string val; uint32_t rc = 0; };
 struct ArrSlot { std::vector<int64_t> val; uint32_t rc = 0; };
 struct VecSlot { std::vector<VMVal> val; uint32_t rc = 0; };
+// Shift amounts outside 0..63 are undefined in C++, so they are an error in the VM and in AOT code
+inline int64_t shift_amount(int64_t n) {
+    if (n < 0 || n > 63) throw RuntimeError("Shift amount out of range (0..63)");
+    return n;
+}
+inline int64_t wrapping_pow(int64_t a, int64_t b) {
+    uint64_t r = 1, x = static_cast<uint64_t>(a);
+    for (; b > 0; b >>= 1, x *= x) if (b & 1) r *= x;
+    return static_cast<int64_t>(r);
+}
+inline size_t pack_size(const std::string& fmt) {
+    if (fmt == "u8" || fmt == "i8") return 1;
+    if (fmt == "u16" || fmt == "i16") return 2;
+    if (fmt == "u32" || fmt == "i32") return 4;
+    if (fmt == "u64" || fmt == "i64") return 8;
+    throw RuntimeError("pack/unpack: unknown format '" + fmt + "'");
+}
+
 class BytecodeVM;
 // v0.8: Map/Set keep their keys in the total order of BytecodeVM::vmval_cmp, like std::map/std::set in AOT code
 struct VMLess {
@@ -1073,6 +1091,7 @@ class BytecodeVM {
             std::string at = compile_expr(expr.get("arr"), ctx);
             compile_expr(expr.get("idx"), ctx);
             if (at == "IntArr") { ctx.emit(OpCode::ARR_GET); return "Int"; }
+            if (at == "Str") { ctx.emit(OpCode::BUILTIN, static_cast<uint32_t>(BuiltinId::STR_AT), 2); return "Str"; }
             if (at == "Bytes") { ctx.emit(OpCode::BUILTIN, static_cast<uint32_t>(BuiltinId::BYTES_GET), 2); return "u8"; }
             if (at == "StrView" || is_compound_of(at, "Slice")) {
                 ctx.emit(OpCode::BUILTIN, static_cast<uint32_t>(BuiltinId::SLICE_GET), 2);
@@ -1685,6 +1704,13 @@ class BytecodeVM {
                 pop_ret(res);
                 break;
             }
+            case BuiltinId::STR_AT: {
+                const std::string& s = str_heap_[arg(0).id].val;
+                int64_t idx = arg(1).i;
+                if (idx < 0 || static_cast<size_t>(idx) >= s.size()) throw RuntimeError("String index out of bounds");
+                pop_ret(VMVal::make_str(alloc_str(std::string(1, s[static_cast<size_t>(idx)]))));
+                break;
+            }
             case BuiltinId::SLICE_LEN: {
                 int64_t len = static_cast<int64_t>(slice_heap_[arg(0).id].len);
                 pop_ret(VMVal::make_int(len));
@@ -2000,7 +2026,7 @@ class BytecodeVM {
                 const std::string& fmt = str_heap_[arg(0).id].val;
                 uint64_t val = static_cast<uint64_t>(arg(1).i);
                 bool big = (arg(2).i != 0);
-                size_t n = (fmt == "u8" || fmt == "i8") ? 1 : ((fmt == "u16" || fmt == "i16") ? 2 : ((fmt == "u32" || fmt == "i32") ? 4 : 8));
+                size_t n = pack_size(fmt);
                 std::vector<uint8_t> out(n);
                 for (size_t i = 0; i < n; ++i) {
                     size_t shift = big ? (n - 1 - i) * 8 : i * 8;
@@ -2013,7 +2039,7 @@ class BytecodeVM {
                 const std::string& fmt = str_heap_[arg(0).id].val;
                 const auto& bs = bytes_heap_[arg(1).id].val;
                 bool big = (arg(2).i != 0);
-                size_t n = (fmt == "u8" || fmt == "i8") ? 1 : ((fmt == "u16" || fmt == "i16") ? 2 : ((fmt == "u32" || fmt == "i32") ? 4 : 8));
+                size_t n = pack_size(fmt);
                 if (bs.size() < n) throw RuntimeError("unpack: insufficient bytes");
                 uint64_t val = 0;
                 for (size_t i = 0; i < n; ++i) {
@@ -2154,8 +2180,7 @@ class BytecodeVM {
                 case OpCode::POW_I: {
                     int64_t a = stack_[sp - 2].i, b = stack_[sp - 1].i;
                     if (b < 0) throw RuntimeError("Negative exponent for Int pow");
-                    int64_t r = 1; for (int64_t i = 0; i < b; ++i) r *= a;
-                    stack_[sp - 2].i = r; --sp; break;
+                    stack_[sp - 2].i = wrapping_pow(a, b); --sp; break;
                 }
                 case OpCode::ABS_I: stack_[sp - 1].i = std::abs(stack_[sp - 1].i); break;
                 case OpCode::MIN_I: if (stack_[sp - 1].i < stack_[sp - 2].i) stack_[sp - 2].i = stack_[sp - 1].i; --sp; break;
@@ -2164,8 +2189,8 @@ class BytecodeVM {
                 case OpCode::BIT_OR:  stack_[sp - 2].i |= stack_[sp - 1].i; --sp; break;
                 case OpCode::BIT_XOR: stack_[sp - 2].i ^= stack_[sp - 1].i; --sp; break;
                 case OpCode::BIT_NOT: stack_[sp - 1].i = ~stack_[sp - 1].i; break;
-                case OpCode::SHL:     stack_[sp - 2].i = static_cast<int64_t>(static_cast<uint64_t>(stack_[sp - 2].i) << stack_[sp - 1].i); --sp; break;
-                case OpCode::SHR:     stack_[sp - 2].i >>= stack_[sp - 1].i; --sp; break;
+                case OpCode::SHL:     stack_[sp - 2].i = static_cast<int64_t>(static_cast<uint64_t>(stack_[sp - 2].i) << shift_amount(stack_[sp - 1].i)); --sp; break;
+                case OpCode::SHR:     stack_[sp - 2].i >>= shift_amount(stack_[sp - 1].i); --sp; break;
                 case OpCode::WADD_I:  stack_[sp - 2].i = static_cast<int64_t>(static_cast<uint64_t>(stack_[sp - 2].i) + static_cast<uint64_t>(stack_[sp - 1].i)); --sp; break;
                 case OpCode::WSUB_I:  stack_[sp - 2].i = static_cast<int64_t>(static_cast<uint64_t>(stack_[sp - 2].i) - static_cast<uint64_t>(stack_[sp - 1].i)); --sp; break;
                 case OpCode::WMUL_I:  stack_[sp - 2].i = static_cast<int64_t>(static_cast<uint64_t>(stack_[sp - 2].i) * static_cast<uint64_t>(stack_[sp - 1].i)); --sp; break;

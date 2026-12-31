@@ -1,0 +1,4 @@
+; v0.8.3: slices of bytes are not supported (the VM used to crash)
+(mod test_v083_slice_reject
+  (fn main () i64 (len (slice_of (bytes_new 2) 0 1)))
+  (entry main))

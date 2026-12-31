@@ -18,6 +18,20 @@ class CppCodegen {
     std::string cur_ret_type_;
     int tmp_counter_ = 0;
 
+    // Tersel names may hold characters that C++ names cannot, as in `leap-year?`
+    static std::string cid(const std::string& name) {
+        std::string out;
+        for (unsigned char c : name) {
+            if (std::isalnum(c) || c == '_') out += static_cast<char>(c);
+            else { char h[8]; std::snprintf(h, sizeof h, "_x%02X_", c); out += h; }
+        }
+        return out;
+    }
+
+    static std::string int_literal(int64_t v) {  // -9223372036854775808LL is not a C++ literal
+        return v == INT64_MIN ? "(-9223372036854775807LL - 1)" : std::to_string(v) + "LL";
+    }
+
     std::string next_tmp(const std::string& prefix = "__t") {
         return prefix + std::to_string(tmp_counter_++);
     }
@@ -129,8 +143,8 @@ class CppCodegen {
             for (size_t i = 0; i < a.size(); ++i) { if (i > 0) s += ", "; s += cpp_type(a[i]); }
             return s + ">";
         }
-        if (struct_fields_.count(ct)) return "st_" + ct;
-        if (enum_variants_.count(ct)) return "en_" + ct;
+        if (struct_fields_.count(ct)) return "st_" + cid(ct);
+        if (enum_variants_.count(ct)) return "en_" + cid(ct);
         return "int64_t";
     }
 
@@ -146,7 +160,7 @@ class CppCodegen {
                          const std::map<std::string, std::string>& env) {
         auto ext = extern_params_.find(fn);
         if (ext == extern_params_.end()) {
-            std::string s = "fn_" + fn + "(" + depth_expr;
+            std::string s = "fn_" + cid(fn) + "(" + depth_expr;
             if (args) for (const auto& a : args->as_array()) s += ", " + gen_expr(a, env);
             return s + ")";
         }
@@ -231,7 +245,7 @@ class CppCodegen {
             std::string at = infer_type(expr.get("arr"), env);
             if (at == "IntArr") return "Int";
             if (at == "Bytes") return "u8";
-            if (at == "StrView") return "Str";
+            if (at == "Str" || at == "StrView") return "Str";
             return compound_args(at)[0];
         }
         if (op == "slice_of") {
@@ -443,7 +457,7 @@ class CppCodegen {
         for (auto& o : operands) {
             if (o.get("op").as_string() == "lit") continue;
             const std::string name = next_tmp("__ord");
-            code += "auto v_" + name + " = " + gen_expr(o, env) + "; ";
+            code += "auto v_" + cid(name) + " = " + gen_expr(o, env) + "; ";
             nenv[name] = infer_type(o, env);
             JsonObject v;
             v["op"] = JsonValue(std::string("var"));
@@ -462,7 +476,7 @@ class CppCodegen {
         bool rebinds = false;
         if (expr.get("op").as_string() == "arr_get" && !has_effect(expr, rebinds)) {
             const std::string at = infer_type(expr.get("arr"), env);
-            if (at != "StrView" && !is_compound_of(at, "Slice"))
+            if (at != "Str" && at != "StrView" && !is_compound_of(at, "Slice"))
                 return "ail_arr_ref(" + gen_read(expr.get("arr"), env) + ", " + gen_expr(expr.get("idx"), env) + ")";
         }
         return gen_expr(expr, env);
@@ -473,19 +487,19 @@ class CppCodegen {
         if (op == "lit") {
             const std::string t = resolve_t(expr.get("type").as_string());
             const auto& v = expr.get("value");
-            if (is_int_type(t)) return cpp_type(t) + "(" + std::to_string(v.as_int()) + "LL)";
+            if (is_int_type(t)) return cpp_type(t) + "(" + int_literal(v.as_int()) + ")";
             if (is_float_type(t)) { std::ostringstream oss; oss << std::setprecision(17) << cpp_type(t) << "(" << v.as_double() << ")"; return oss.str(); }
             if (t == "Str") return escape_str(v.as_string());
             return v.as_bool() ? "true" : "false";
         }
         if (op == "cast") return "static_cast<" + cpp_type(expr.get("type").as_string()) + ">(" + gen_expr(expr.get("arg"), env) + ")";
-        if (op == "var") return "v_" + expr.get("name").as_string();
+        if (op == "var") return "v_" + cid(expr.get("name").as_string());
         if (op == "let") {
             auto nenv = env;
             std::string ltmp = next_tmp("__lv");
             nenv[expr.get("name").as_string()] = infer_type(expr.get("value"), env);
             return "([&]() { auto " + ltmp + " = " + gen_expr(expr.get("value"), env) +
-                   "; auto v_" + expr.get("name").as_string() + " = std::move(" + ltmp + "); return " +
+                   "; auto v_" + cid(expr.get("name").as_string()) + " = std::move(" + ltmp + "); return " +
                    gen_expr(expr.get("in"), nenv) + "; })()";
         }
         if (op == "defer_scope") {
@@ -513,13 +527,13 @@ class CppCodegen {
         if (op == "pow") return "ail_pow(" + gen_expr(expr.get("left"), env) + ", " + gen_expr(expr.get("right"), env) + ")";
         if (op == "min") return "std::min(" + gen_expr(expr.get("left"), env) + ", " + gen_expr(expr.get("right"), env) + ")";
         if (op == "max") return "std::max(" + gen_expr(expr.get("left"), env) + ", " + gen_expr(expr.get("right"), env) + ")";
-        if (op == "clamp") return "std::clamp(" + gen_expr(expr.get("val"), env) + ", " + gen_expr(expr.get("lo"), env) + ", " + gen_expr(expr.get("hi"), env) + ")";
+        if (op == "clamp") return "ail_clamp(" + gen_expr(expr.get("val"), env) + ", " + gen_expr(expr.get("lo"), env) + ", " + gen_expr(expr.get("hi"), env) + ")";
         if (op == "bit_and") return "static_cast<" + cpp_type(infer_type(expr.get("left"), env)) + ">(" + gen_expr(expr.get("left"), env) + " & " + gen_expr(expr.get("right"), env) + ")";
         if (op == "bit_or")  return "static_cast<" + cpp_type(infer_type(expr.get("left"), env)) + ">(" + gen_expr(expr.get("left"), env) + " | " + gen_expr(expr.get("right"), env) + ")";
         if (op == "bit_xor") return "static_cast<" + cpp_type(infer_type(expr.get("left"), env)) + ">(" + gen_expr(expr.get("left"), env) + " ^ " + gen_expr(expr.get("right"), env) + ")";
         if (op == "bit_not") return "static_cast<" + cpp_type(infer_type(expr.get("arg"), env)) + ">(~" + gen_expr(expr.get("arg"), env) + ")";
-        if (op == "shl") return "static_cast<" + cpp_type(infer_type(expr.get("left"), env)) + ">(static_cast<uint64_t>(" + gen_expr(expr.get("left"), env) + ") << " + gen_expr(expr.get("right"), env) + ")";
-        if (op == "shr") return "static_cast<" + cpp_type(infer_type(expr.get("left"), env)) + ">(" + gen_expr(expr.get("left"), env) + " >> " + gen_expr(expr.get("right"), env) + ")";
+        if (op == "shl") return "static_cast<" + cpp_type(infer_type(expr.get("left"), env)) + ">(static_cast<uint64_t>(" + gen_expr(expr.get("left"), env) + ") << ail_shift(" + gen_expr(expr.get("right"), env) + "))";
+        if (op == "shr") return "static_cast<" + cpp_type(infer_type(expr.get("left"), env)) + ">(" + gen_expr(expr.get("left"), env) + " >> ail_shift(" + gen_expr(expr.get("right"), env) + "))";
         if (op == "popcnt") return "ail_popcnt(static_cast<uint64_t>(" + gen_expr(expr.get("arg"), env) + "))";
         if (op == "clz") return "ail_clz(static_cast<uint64_t>(" + gen_expr(expr.get("arg"), env) + "))";
         if (op == "abs") return "std::abs(" + gen_expr(expr.get("arg"), env) + ")";
@@ -577,7 +591,7 @@ class CppCodegen {
             s += "return " + gen_expr(steps.back(), env) + "; })()";
             return s;
         }
-        if (op == "set") return "([&]() { v_" + expr.get("name").as_string() + " = " + gen_expr(expr.get("value"), env) + "; })()";
+        if (op == "set") return "([&]() { v_" + cid(expr.get("name").as_string()) + " = " + gen_expr(expr.get("value"), env) + "; })()";
         if (op == "arr_new") return "ail_arr_new(" + gen_expr(expr.get("size"), env) + ", " + gen_expr(expr.get("init"), env) + ")";
         if (op == "vec_new") {
             std::string et = cpp_type(expr.get("elem_type").as_string());
@@ -605,7 +619,9 @@ class CppCodegen {
         if (op == "parse_int") return "ail_parse_int(" + gen_read(expr.get("arg"), env) + ")";
         if (op == "arr_get") {
             std::string at = infer_type(expr.get("arr"), env);
-            if (at == "StrView" || is_compound_of(at, "Slice")) return gen_read(expr.get("arr"), env) + ".at(" + gen_expr(expr.get("idx"), env) + ")";
+            if (at == "StrView") return "std::string(1, " + gen_read(expr.get("arr"), env) + ".at(" + gen_expr(expr.get("idx"), env) + "))";
+            if (is_compound_of(at, "Slice")) return gen_read(expr.get("arr"), env) + ".at(" + gen_expr(expr.get("idx"), env) + ")";
+            if (at == "Str") return "ail_str_at(" + gen_read(expr.get("arr"), env) + ", " + gen_expr(expr.get("idx"), env) + ")";
             return "ail_arr_get(" + gen_read(expr.get("arr"), env) + ", " + gen_expr(expr.get("idx"), env) + ")";
         }
         if (op == "arr_set") return "ail_arr_set(" + gen_read(expr.get("arr"), env) + ", " + gen_expr(expr.get("idx"), env) + ", " + gen_expr(expr.get("val"), env) + ")";
@@ -614,15 +630,15 @@ class CppCodegen {
         if (op == "strv") return "ail_strv(" + gen_expr(expr.get("src"), env) + ", " + gen_expr(expr.get("start"), env) + ", " + gen_expr(expr.get("end"), env) + ")";
         if (op == "struct_new") {
             std::string sn = resolve_t(expr.get("type").as_string());
-            std::string s = "st_" + sn + "{";
+            std::string s = "st_" + cid(sn) + "{";
             const auto& args = expr.get("args").as_array();
             for (size_t i = 0; i < args.size(); ++i) { if (i > 0) s += ", "; s += gen_expr(args[i], env); }
             return s + "}";
         }
-        if (op == "field_get") return gen_read(expr.get("obj"), env) + ".f_" + expr.get("field").as_string();
+        if (op == "field_get") return gen_read(expr.get("obj"), env) + ".f_" + cid(expr.get("field").as_string());
         if (op == "field_set") {
             std::string tmp = next_tmp("__st");
-            return "([&]() { auto " + tmp + " = " + gen_expr(expr.get("obj"), env) + "; " + tmp + ".f_" + expr.get("field").as_string() + " = " + gen_expr(expr.get("val"), env) + "; return " + tmp + "; })()";
+            return "([&]() { auto " + tmp + " = " + gen_expr(expr.get("obj"), env) + "; " + tmp + ".f_" + cid(expr.get("field").as_string()) + " = " + gen_expr(expr.get("val"), env) + "; return " + tmp + "; })()";
         }
         if (op == "tup_new") {
             std::string s = "std::make_tuple(";
@@ -641,7 +657,7 @@ class CppCodegen {
             const auto& vs = enum_variants_.at(en);
             size_t tag = 0;
             for (size_t i = 0; i < vs.size(); ++i) if (vs[i].first == vn) { tag = i; break; }
-            std::string s = "en_" + en + "::make_" + std::to_string(tag) + "(";
+            std::string s = "en_" + cid(en) + "::make_" + std::to_string(tag) + "(";
             const auto& args = expr.get("args").as_array();
             for (size_t i = 0; i < args.size(); ++i) { if (i > 0) s += ", "; s += gen_expr(args[i], env); }
             return s + ")";
@@ -651,58 +667,9 @@ class CppCodegen {
             std::string mtmp = next_tmp("__m");
             std::ostringstream oss;
             oss << "([&]() { auto " << mtmp << " = " << gen_expr(expr.get("target"), env) << "; ";
-            const auto& arms = expr.get("arms").as_array();
-            for (size_t i = 0; i < arms.size(); ++i) {
-                const auto& arm = arms[i];
-                const auto& pat = arm.get("pat");
-                const std::string& pk = pat.get("kind").as_string();
-                auto nenv = env;
-                std::string cond = "true";
-                std::string binds_code;
-                if (pk == "_") {
-                    cond = "true";
-                } else if (pk == "var") {
-                    nenv[pat.get("name").as_string()] = tt;
-                    binds_code = "auto v_" + pat.get("name").as_string() + " = " + mtmp + "; ";
-                } else if (pk == "none") {
-                    cond = "!" + mtmp + ".has_value()";
-                } else if (pk == "lit") {
-                    std::string lt = resolve_t(pat.get("type").as_string());
-                    const auto& pv = pat.get("value");
-                    std::string lit_s = (lt == "Bool") ? (pv.as_bool() ? "true" : "false")
-                                        : (lt == "Str" ? escape_str(pv.as_string()) : std::to_string(pv.as_int()) + "LL");
-                    cond = "(" + mtmp + " == " + lit_s + ")";
-                } else if (pk == "ctor") {
-                    const std::string& cname = pat.get("name").as_string();
-                    const auto& bs = pat.get("binds").as_array();
-                    if (cname == "some") {
-                        cond = mtmp + ".has_value()";
-                        std::string bn = bs[0].as_string();
-                        nenv[bn] = compound_args(tt)[0];
-                        binds_code = "auto v_" + bn + " = *" + mtmp + "; ";
-                    } else if (cname == "ok" || cname == "err") {
-                        cond = (cname == "ok") ? mtmp + ".is_ok" : "!" + mtmp + ".is_ok";
-                        std::string bn = bs[0].as_string();
-                        auto ra = compound_args(tt);
-                        nenv[bn] = (cname == "ok") ? ra[0] : ra[1];
-                        binds_code = "auto v_" + bn + " = " + mtmp + "." + (cname == "ok" ? "ok_val()" : "err_val()") + "; ";
-                    } else {
-                        std::string vn = cname;
-                        size_t sep = cname.find("::");
-                        if (sep != std::string::npos) vn = cname.substr(sep + 2);
-                        const auto& vs = enum_variants_.at(tt);
-                        size_t tag = 0;
-                        std::vector<std::string> vts;
-                        for (size_t vi = 0; vi < vs.size(); ++vi) if (vs[vi].first == vn) { tag = vi; vts = vs[vi].second; break; }
-                        cond = "(" + mtmp + ".tag == " + std::to_string(tag) + ")";
-                        for (size_t bi = 0; bi < bs.size(); ++bi) {
-                            std::string bn = bs[bi].as_string();
-                            if (bn == "_") continue;
-                            nenv[bn] = vts[bi];
-                            binds_code += "auto v_" + bn + " = std::get<" + std::to_string(bi) + ">(std::get<" + std::to_string(tag + 1) + ">(" + mtmp + ".data)); ";
-                        }
-                    }
-                }
+            for (const auto& arm : expr.get("arms").as_array()) {
+                std::string cond, binds_code;
+                const auto nenv = match_arm(arm, tt, mtmp, env, cond, binds_code);
                 if (arm.has("guard")) {
                     oss << "if (" << cond << ") { " << binds_code << "if (" << gen_expr(arm.get("guard"), nenv)
                         << ") return " << gen_expr(arm.get("body"), nenv) << "; } ";
@@ -730,10 +697,10 @@ class CppCodegen {
         if (op == "re_match") return "std::regex_search(" + gen_expr(expr.get("b"), env) + ", std::regex(" + gen_expr(expr.get("a"), env) + "))";
         if (op == "re_find") return "ail_re_find(" + gen_expr(expr.get("a"), env) + ", " + gen_expr(expr.get("b"), env) + ")";
         if (op == "re_sub") return "std::regex_replace(" + gen_expr(expr.get("b"), env) + ", std::regex(" + gen_expr(expr.get("a"), env) + "), " + gen_expr(expr.get("c"), env) + ")";
-        if (op == "bytes_new") return "std::make_shared<std::vector<uint8_t>>(static_cast<size_t>(" + gen_expr(expr.get("arg"), env) + "), 0)";
+        if (op == "bytes_new") return "ail_bytes_new(" + gen_expr(expr.get("arg"), env) + ")";
         if (op == "bytes_len") return "static_cast<int64_t>(" + gen_expr(expr.get("arg"), env) + "->size())";
-        if (op == "bytes_get") return "ail_arr_get(" + gen_expr(expr.get("a"), env) + ", " + gen_expr(expr.get("b"), env) + ")";
-        if (op == "bytes_set") return "([&]() { (*" + gen_expr(expr.get("a"), env) + ")[" + gen_expr(expr.get("b"), env) + "] = static_cast<uint8_t>(" + gen_expr(expr.get("c"), env) + "); })()";
+        if (op == "bytes_get") return "ail_bytes_get(" + gen_expr(expr.get("a"), env) + ", " + gen_expr(expr.get("b"), env) + ")";
+        if (op == "bytes_set") return "ail_bytes_set(" + gen_expr(expr.get("a"), env) + ", " + gen_expr(expr.get("b"), env) + ", static_cast<int64_t>(" + gen_expr(expr.get("c"), env) + "))";
         if (op == "pack") return "ail_pack(" + gen_expr(expr.get("a"), env) + ", static_cast<int64_t>(" + gen_expr(expr.get("b"), env) + "), static_cast<int64_t>(" + gen_expr(expr.get("c"), env) + "))";
         if (op == "unpack") return "ail_unpack(" + gen_expr(expr.get("a"), env) + ", " + gen_expr(expr.get("b"), env) + ", static_cast<int64_t>(" + gen_expr(expr.get("c"), env) + "))";
         if (op == "read_text") return "ail_read_text(" + gen_expr(expr.get("arg"), env) + ")";
@@ -749,10 +716,10 @@ class CppCodegen {
             const std::string& var = expr.get("var").as_string();
             auto nenv = env;
             nenv[var] = et;
-            std::string v = next_tmp("__v"), ks = next_tmp("__k"), i = next_tmp("__i");
+            std::string v = next_tmp("__v"), ks = next_tmp("__key"), i = next_tmp("__i");
             return "([&]() { auto " + v + " = " + gen_expr(expr.get("vec"), env) + "; std::vector<" +
                    cpp_type(infer_type(expr.get("key"), nenv)) + "> " + ks + "; " + ks + ".reserve(" + v + "->size()); for (size_t " +
-                   i + " = 0; " + i + " < " + v + "->size(); ++" + i + ") { " + cpp_type(et) + " v_" + var + " = (*" + v + ")[" + i +
+                   i + " = 0; " + i + " < " + v + "->size(); ++" + i + ") { " + cpp_type(et) + " v_" + cid(var) + " = (*" + v + ")[" + i +
                    "]; " + ks + ".push_back(" + gen_expr(expr.get("key"), nenv) + "); } ail_sort_by_keys(" + v + ", " + ks + "); })()";
         }
         if (op == "call") {
@@ -769,6 +736,99 @@ class CppCodegen {
             return oss.str();
         }
         throw ValidationError("Codegen unsupported expr op: " + op);
+    }
+
+    // Condition and bindings of one match arm; returns the environment of its body
+    std::map<std::string, std::string> match_arm(const JsonValue& arm, const std::string& tt, const std::string& mtmp,
+                                                 const std::map<std::string, std::string>& env,
+                                                 std::string& cond, std::string& binds_code) {
+        auto nenv = env;
+        cond = "true";
+        const auto& pat = arm.get("pat");
+        const std::string& pk = pat.get("kind").as_string();
+        if (pk == "_") {
+            cond = "true";
+        } else if (pk == "var") {
+            nenv[pat.get("name").as_string()] = tt;
+            binds_code = "auto v_" + cid(pat.get("name").as_string()) + " = " + mtmp + "; ";
+        } else if (pk == "none") {
+            cond = "!" + mtmp + ".has_value()";
+        } else if (pk == "lit") {
+            std::string lt = resolve_t(pat.get("type").as_string());
+            const auto& pv = pat.get("value");
+            std::string lit_s = (lt == "Bool") ? (pv.as_bool() ? "true" : "false")
+                                : (lt == "Str" ? escape_str(pv.as_string()) : int_literal(pv.as_int()));
+            cond = "(" + mtmp + " == " + lit_s + ")";
+        } else if (pk == "ctor") {
+            const std::string& cname = pat.get("name").as_string();
+            const auto& bs = pat.get("binds").as_array();
+            if (cname == "some") {
+                cond = mtmp + ".has_value()";
+                std::string bn = bs[0].as_string();
+                nenv[bn] = compound_args(tt)[0];
+                binds_code = "auto v_" + cid(bn) + " = *" + mtmp + "; ";
+            } else if (cname == "ok" || cname == "err") {
+                cond = (cname == "ok") ? mtmp + ".is_ok" : "!" + mtmp + ".is_ok";
+                std::string bn = bs[0].as_string();
+                auto ra = compound_args(tt);
+                nenv[bn] = (cname == "ok") ? ra[0] : ra[1];
+                binds_code = "auto v_" + cid(bn) + " = " + mtmp + "." + (cname == "ok" ? "ok_val()" : "err_val()") + "; ";
+            } else {
+                std::string vn = cname;
+                size_t sep = cname.find("::");
+                if (sep != std::string::npos) vn = cname.substr(sep + 2);
+                const auto& vs = enum_variants_.at(tt);
+                size_t tag = 0;
+                std::vector<std::string> vts;
+                for (size_t vi = 0; vi < vs.size(); ++vi) if (vs[vi].first == vn) { tag = vi; vts = vs[vi].second; break; }
+                cond = "(" + mtmp + ".tag == " + std::to_string(tag) + ")";
+                for (size_t bi = 0; bi < bs.size(); ++bi) {
+                    std::string bn = bs[bi].as_string();
+                    if (bn == "_") continue;
+                    nenv[bn] = vts[bi];
+                    binds_code += "auto v_" + cid(bn) + " = std::get<" + std::to_string(bi) + ">(std::get<" + std::to_string(tag + 1) + ">(" + mtmp + ".data)); ";
+                }
+            }
+        }
+        return nenv;
+    }
+
+    // Does expr leave the enclosing C++ statement by break, continue or `?`? Such code cannot sit in a lambda.
+    static bool has_jump(const JsonValue& expr, bool in_loop = false) {
+        if (expr.is_array()) {
+            for (const auto& x : expr.as_array()) if (has_jump(x, in_loop)) return true;
+            return false;
+        }
+        if (!expr.is_object()) return false;
+        if (expr.has("op") && expr.get("op").is_string()) {
+            const std::string& op = expr.get("op").as_string();
+            if (op == "try_unwrap") return true;
+            if (op == "break" || op == "continue") return !in_loop;
+            if (op == "while" || op == "for" || op == "forr") in_loop = true;
+        }
+        for (const auto& [_, v] : expr.as_object()) if (has_jump(v, in_loop)) return true;
+        return false;
+    }
+
+    // match as statements; the result goes to dst_var unless it is empty
+    void emit_match(const JsonValue& expr, const std::string& dst_var, const std::map<std::string, std::string>& env,
+                    std::ostringstream& out, const std::string& ind) {
+        const std::string tt = infer_type(expr.get("target"), env);
+        const std::string mtmp = next_tmp("__m"), done = next_tmp("__done"), in2 = ind + "    ", in3 = in2 + "    ";
+        out << ind << "{\n" << in2 << "auto " << mtmp << " = " << gen_expr(expr.get("target"), env) << ";\n";
+        for (const auto& arm : expr.get("arms").as_array()) {
+            std::string cond, binds;
+            const auto nenv = match_arm(arm, tt, mtmp, env, cond, binds);
+            out << in2 << "if (" << cond << ") {\n";
+            if (!binds.empty()) out << in3 << binds << "\n";
+            if (arm.has("guard")) out << in3 << "if (" << gen_expr(arm.get("guard"), nenv) << ") {\n";
+            if (dst_var.empty()) emit_stmt(arm.get("body"), nenv, out, in3);
+            else emit_assign_expr(arm.get("body"), dst_var, nenv, out, in3);
+            out << in3 << "goto " << done << ";\n";
+            if (arm.has("guard")) out << in3 << "}\n";
+            out << in2 << "}\n";
+        }
+        out << in2 << "throw std::runtime_error(\"Match exhausted\");\n" << in2 << done << ":;\n" << ind << "}\n";
     }
 
     // Flat statement emission (avoids nested lambdas for blocks/loops and supports zero-cost '?' & defer)
@@ -788,12 +848,19 @@ class CppCodegen {
             out << ind << "}\n";
             return;
         }
+        if (op == "set" && has_jump(expr.get("value"))) {
+            const std::string tmp = next_tmp("__set");
+            out << ind << "{\n" << ind << "    " << cpp_type(infer_type(expr.get("value"), env)) << " " << tmp << "{};\n";
+            emit_assign_expr(expr.get("value"), tmp, env, out, ind + "    ");
+            out << ind << "    v_" << cid(expr.get("name").as_string()) << " = std::move(" << tmp << ");\n" << ind << "}\n";
+            return;
+        }
         if (op == "set") {
-            out << ind << "v_" << expr.get("name").as_string() << " = " << gen_expr(expr.get("value"), env) << ";\n";
+            out << ind << "v_" << cid(expr.get("name").as_string()) << " = " << gen_expr(expr.get("value"), env) << ";\n";
             return;
         }
         if (op == "cset") {
-            out << ind << "v_" << expr.get("name").as_string() << " " << expr.get("kind").as_string()
+            out << ind << "v_" << cid(expr.get("name").as_string()) << " " << expr.get("kind").as_string()
                 << " " << gen_expr(expr.get("value"), env) << ";\n";
             return;
         }
@@ -820,6 +887,7 @@ class CppCodegen {
             out << ind << "}\n";
             return;
         }
+        if (op == "match") { emit_match(expr, "", env, out, ind); return; }
         if (op == "while") {
             out << ind << "while (" << gen_expr(expr.get("cond"), env) << ") {\n";
             emit_stmt(expr.get("body"), env, out, ind + "    ");
@@ -831,9 +899,9 @@ class CppCodegen {
             std::string end_var = next_tmp("__end");
             auto nenv = env;
             nenv[vname] = "Int";
-            out << ind << "for (int64_t v_" << vname << " = " << gen_expr(expr.get("start"), env)
+            out << ind << "for (int64_t v_" << cid(vname) << " = " << gen_expr(expr.get("start"), env)
                 << ", " << end_var << " = " << gen_expr(expr.get("end"), env)
-                << "; v_" << vname << " < " << end_var << "; ++v_" << vname << ") {\n";
+                << "; v_" << cid(vname) << " < " << end_var << "; ++v_" << cid(vname) << ") {\n";
             emit_stmt(expr.get("body"), nenv, out, ind + "    ");
             out << ind << "}\n";
             return;
@@ -844,11 +912,11 @@ class CppCodegen {
             std::string step_var = next_tmp("__step");
             auto nenv = env;
             nenv[vname] = "Int";
-            out << ind << "for (int64_t v_" << vname << " = " << gen_expr(expr.get("start"), env)
+            out << ind << "for (int64_t v_" << cid(vname) << " = " << gen_expr(expr.get("start"), env)
                 << ", " << end_var << " = " << gen_expr(expr.get("end"), env)
                 << ", " << step_var << " = " << gen_expr(expr.get("step"), env)
-                << "; (" << step_var << " >= 0 ? v_" << vname << " <= " << end_var
-                << " : v_" << vname << " >= " << end_var << "); v_" << vname << " += " << step_var << ") {\n";
+                << "; (" << step_var << " >= 0 ? v_" << cid(vname) << " <= " << end_var
+                << " : v_" << cid(vname) << " >= " << end_var << "); v_" << cid(vname) << " += " << step_var << ") {\n";
             emit_stmt(expr.get("body"), nenv, out, ind + "    ");
             out << ind << "}\n";
             return;
@@ -870,15 +938,20 @@ class CppCodegen {
                 out << ind << "    auto " << tname << " = " << gen_expr(val_expr.get("arg"), env) << ";\n";
                 if (is_compound_of(inner_t, "Opt")) {
                     out << ind << "    if (!" << tname << ".has_value()) return std::nullopt;\n";
-                    out << ind << "    " << cpp_type(vt) << " v_" << name << " = *" << tname << ";\n";
+                    out << ind << "    " << cpp_type(vt) << " v_" << cid(name) << " = *" << tname << ";\n";
                 } else {
                     out << ind << "    if (!" << tname << ".is_ok) return " << cpp_type(cur_ret_type_) << "::err(" << tname << ".err_val());\n";
-                    out << ind << "    " << cpp_type(vt) << " v_" << name << " = " << tname << ".ok_val();\n";
+                    out << ind << "    " << cpp_type(vt) << " v_" << cid(name) << " = " << tname << ".ok_val();\n";
                 }
             } else {
                 std::string ltmp = next_tmp("__lv");
-                out << ind << "    auto " << ltmp << " = " << gen_expr(val_expr, env) << ";\n";
-                out << ind << "    " << cpp_type(vt) << " v_" << name << " = std::move(" << ltmp << ");\n";
+                if (has_jump(val_expr)) {
+                    out << ind << "    " << cpp_type(vt) << " " << ltmp << "{};\n";
+                    emit_assign_expr(val_expr, ltmp, env, out, ind + "    ");
+                } else {
+                    out << ind << "    auto " << ltmp << " = " << gen_expr(val_expr, env) << ";\n";
+                }
+                out << ind << "    " << cpp_type(vt) << " v_" << cid(name) << " = std::move(" << ltmp << ");\n";
             }
             emit_stmt(expr.get("in"), nenv, out, ind + "    ");
             out << ind << "}\n";
@@ -914,15 +987,20 @@ class CppCodegen {
                 out << ind << "    auto " << tname << " = " << gen_expr(val_expr.get("arg"), env) << ";\n";
                 if (is_compound_of(inner_t, "Opt")) {
                     out << ind << "    if (!" << tname << ".has_value()) return std::nullopt;\n";
-                    out << ind << "    " << cpp_type(vt) << " v_" << name << " = *" << tname << ";\n";
+                    out << ind << "    " << cpp_type(vt) << " v_" << cid(name) << " = *" << tname << ";\n";
                 } else {
                     out << ind << "    if (!" << tname << ".is_ok) return " << cpp_type(cur_ret_type_) << "::err(" << tname << ".err_val());\n";
-                    out << ind << "    " << cpp_type(vt) << " v_" << name << " = " << tname << ".ok_val();\n";
+                    out << ind << "    " << cpp_type(vt) << " v_" << cid(name) << " = " << tname << ".ok_val();\n";
                 }
             } else {
                 std::string ltmp = next_tmp("__lv");
-                out << ind << "    auto " << ltmp << " = " << gen_expr(val_expr, env) << ";\n";
-                out << ind << "    " << cpp_type(vt) << " v_" << name << " = std::move(" << ltmp << ");\n";
+                if (has_jump(val_expr)) {
+                    out << ind << "    " << cpp_type(vt) << " " << ltmp << "{};\n";
+                    emit_assign_expr(val_expr, ltmp, env, out, ind + "    ");
+                } else {
+                    out << ind << "    auto " << ltmp << " = " << gen_expr(val_expr, env) << ";\n";
+                }
+                out << ind << "    " << cpp_type(vt) << " v_" << cid(name) << " = std::move(" << ltmp << ");\n";
             }
             emit_assign_expr(expr.get("in"), dst_var, nenv, out, ind + "    ");
             out << ind << "}\n";
@@ -942,6 +1020,8 @@ class CppCodegen {
             out << ind << "}\n";
             return;
         }
+        if (op == "match") { emit_match(expr, dst_var, env, out, ind); return; }
+        if (infer_type(expr, env) == "Void") { emit_stmt(expr, env, out, ind); return; }
         if (op == "try_unwrap") {
             std::string tname = next_tmp("__try");
             std::string inner_t = infer_type(expr.get("arg"), env);
@@ -984,7 +1064,7 @@ class CppCodegen {
             out << "bool ail_eq(const " << t << "& a, const " << t << "& b, double tol) {\n    (void)a; (void)b; (void)tol;\n";
             if (is_struct) {
                 out << "    return true";
-                for (const auto& f : struct_fields_.at(name)) out << " && ail_eq(a.f_" << f.first << ", b.f_" << f.first << ", tol)";
+                for (const auto& f : struct_fields_.at(name)) out << " && ail_eq(a.f_" << cid(f.first) << ", b.f_" << cid(f.first) << ", tol)";
                 out << ";\n}\n";
             } else {
                 out << "    if (a.tag != b.tag) return false;\n    switch (a.tag) {\n";
@@ -995,7 +1075,7 @@ class CppCodegen {
             if (!is_ordered(name)) continue;
             out << "int ail_cmp(const " << t << "& a, const " << t << "& b) {\n    (void)a; (void)b;\n";
             if (is_struct) {
-                for (const auto& f : struct_fields_.at(name)) out << "    if (int c = ail_cmp(a.f_" << f.first << ", b.f_" << f.first << ")) return c;\n";
+                for (const auto& f : struct_fields_.at(name)) out << "    if (int c = ail_cmp(a.f_" << cid(f.first) << ", b.f_" << cid(f.first) << ")) return c;\n";
             } else {
                 out << "    if (a.tag != b.tag) return a.tag < b.tag ? -1 : 1;\n    switch (a.tag) {\n";
                 for (size_t i = 0; i < n; ++i)
@@ -1008,14 +1088,14 @@ class CppCodegen {
     }
 
     void emit_struct(const std::string& name, std::ostringstream& out) const {
-        out << "struct st_" << name << " {\n";
-        for (const auto& f : struct_fields_.at(name)) out << "    " << cpp_type(f.second) << " f_" << f.first << "{};\n";
-        out << "};\ninline void ail_print_any(std::ostream& os, const st_" << name << "&) { os << \"" << name << "{...}\"; }\n\n";
+        out << "struct st_" << cid(name) << " {\n";
+        for (const auto& f : struct_fields_.at(name)) out << "    " << cpp_type(f.second) << " f_" << cid(f.first) << "{};\n";
+        out << "};\ninline void ail_print_any(std::ostream& os, const st_" << cid(name) << "&) { os << \"" << name << "{...}\"; }\n\n";
     }
 
     void emit_enum(const std::string& name, std::ostringstream& out) const {
         const auto& vs = enum_variants_.at(name);
-        out << "struct en_" << name << " {\n    int32_t tag = 0;\n    std::variant<std::monostate";
+        out << "struct en_" << cid(name) << " {\n    int32_t tag = 0;\n    std::variant<std::monostate";
         for (const auto& v : vs) {
             out << ", std::tuple<";
             for (size_t i = 0; i < v.second.size(); ++i) { if (i > 0) out << ", "; out << cpp_type(v.second[i]); }
@@ -1023,16 +1103,16 @@ class CppCodegen {
         }
         out << "> data;\n";
         for (size_t vi = 0; vi < vs.size(); ++vi) {
-            out << "    static en_" << name << " make_" << vi << "(";
+            out << "    static en_" << cid(name) << " make_" << vi << "(";
             for (size_t i = 0; i < vs[vi].second.size(); ++i) {
                 if (i > 0) out << ", ";
                 out << cpp_type(vs[vi].second[i]) << " a" << i;
             }
-            out << ") { en_" << name << " r; r.tag = " << vi << "; r.data.template emplace<" << (vi + 1) << ">(";
+            out << ") { en_" << cid(name) << " r; r.tag = " << vi << "; r.data.template emplace<" << (vi + 1) << ">(";
             for (size_t i = 0; i < vs[vi].second.size(); ++i) { if (i > 0) out << ", "; out << "std::move(a" << i << ")"; }
             out << "); return r; }\n";
         }
-        out << "};\ninline void ail_print_any(std::ostream& os, const en_" << name << "& v) { os << \"" << name << "#\" << v.tag; }\n\n";
+        out << "};\ninline void ail_print_any(std::ostream& os, const en_" << cid(name) << "& v) { os << \"" << name << "#\" << v.tag; }\n\n";
     }
 
 public:
@@ -1098,9 +1178,9 @@ public:
             << "    std::shared_ptr<const std::string> str_owner;\n"
             << "    size_t start = 0, len = 0;\n"
             << "    T at(int64_t i) const {\n"
-            << "        if (i < 0 || static_cast<size_t>(i) >= len) throw std::runtime_error(\"Slice OOB\");\n"
-            << "        if (vec_owner) return (*vec_owner)[start + static_cast<size_t>(i)];\n"
-            << "        return (*str_owner)[start + static_cast<size_t>(i)];\n"
+            << "        if (i < 0 || static_cast<size_t>(i) >= len) throw std::runtime_error(\"Slice index out of bounds\");\n"
+            << "        if constexpr (!std::is_same_v<T, char>) return (*vec_owner)[start + static_cast<size_t>(i)];\n"
+            << "        else return (*str_owner)[start + static_cast<size_t>(i)];\n"
             << "    }\n"
             << "};\n"
             << "template <typename T, typename E> struct AilRes {\n"
@@ -1153,10 +1233,10 @@ public:
             << "inline std::optional<int64_t> ail_parse_int(const std::string& s) { int64_t n = 0; const char* e = s.data() + s.size(); auto r = std::from_chars(s.data(), e, n); if (r.ec != std::errc() || r.ptr != e) return std::nullopt; return n; }\n"
             << "inline std::shared_ptr<std::vector<int64_t>> ail_arr_new(int64_t sz, int64_t init) { if (sz < 0) throw std::runtime_error(\"Negative array size\"); return std::make_shared<std::vector<int64_t>>(static_cast<size_t>(sz), init); }\n"
             << "template <typename T> inline std::shared_ptr<std::vector<T>> ail_vec_new(int64_t sz, T init) { if (sz < 0) throw std::runtime_error(\"Negative vec size\"); return std::make_shared<std::vector<T>>(static_cast<size_t>(sz), init); }\n"
-            << "template <typename T> inline T ail_vec_pop(const std::shared_ptr<std::vector<T>>& v) { if (v->empty()) throw std::runtime_error(\"vec_pop empty\"); T x = std::move(v->back()); v->pop_back(); return x; }\n"
-            << "template <typename C> inline auto ail_arr_get(const std::shared_ptr<C>& a, int64_t i) { if (i < 0 || static_cast<size_t>(i) >= a->size()) throw std::runtime_error(\"Array index OOB\"); return (*a)[static_cast<size_t>(i)]; }\n"
-            << "template <typename C> inline decltype(auto) ail_arr_ref(const std::shared_ptr<C>& a, int64_t i) { if (i < 0 || static_cast<size_t>(i) >= a->size()) throw std::runtime_error(\"Array index OOB\"); return static_cast<const C&>(*a)[static_cast<size_t>(i)]; }\n"
-            << "template <typename C, typename V> inline void ail_arr_set(const std::shared_ptr<C>& a, int64_t i, V v) { if (i < 0 || static_cast<size_t>(i) >= a->size()) throw std::runtime_error(\"Array index OOB\"); (*a)[static_cast<size_t>(i)] = v; }\n"
+            << "template <typename T> inline T ail_vec_pop(const std::shared_ptr<std::vector<T>>& v) { if (v->empty()) throw std::runtime_error(\"vec_pop on empty Vec\"); T x = std::move(v->back()); v->pop_back(); return x; }\n"
+            << "template <typename C> inline auto ail_arr_get(const std::shared_ptr<C>& a, int64_t i) { if (i < 0 || static_cast<size_t>(i) >= a->size()) throw std::runtime_error(\"Array index out of bounds\"); return (*a)[static_cast<size_t>(i)]; }\n"
+            << "template <typename C> inline decltype(auto) ail_arr_ref(const std::shared_ptr<C>& a, int64_t i) { if (i < 0 || static_cast<size_t>(i) >= a->size()) throw std::runtime_error(\"Array index out of bounds\"); return static_cast<const C&>(*a)[static_cast<size_t>(i)]; }\n"
+            << "template <typename C, typename V> inline void ail_arr_set(const std::shared_ptr<C>& a, int64_t i, V v) { if (i < 0 || static_cast<size_t>(i) >= a->size()) throw std::runtime_error(\"Array index out of bounds\"); (*a)[static_cast<size_t>(i)] = v; }\n"
             << "template <typename T> inline AilSlice<T> ail_slice_of(const std::shared_ptr<std::vector<T>>& v, int64_t s, int64_t e) { if (s < 0) s = 0; if (e < s) e = s; if (static_cast<size_t>(e) > v->size()) e = static_cast<int64_t>(v->size()); return AilSlice<T>{v, nullptr, static_cast<size_t>(s), static_cast<size_t>(e - s)}; }\n"
             << "inline AilSlice<char> ail_strv(const std::string& s, int64_t st, int64_t en) { if (st < 0) st = 0; if (en < st) en = st; if (static_cast<size_t>(en) > s.size()) en = static_cast<int64_t>(s.size()); return AilSlice<char>{nullptr, std::make_shared<std::string>(s), static_cast<size_t>(st), static_cast<size_t>(en - st)}; }\n"
             << "template <typename K, typename V, typename L> inline std::optional<V> ail_map_get(const std::shared_ptr<std::map<K, V, L>>& m, const K& k) { auto it = m->find(k); if (it == m->end()) return std::nullopt; return it->second; }\n"
@@ -1165,13 +1245,21 @@ public:
             << "template <typename T> inline std::tuple<T, T> ail_divmod(T a, T b) { if (b == T(0)) throw std::runtime_error(\"Division by zero\"); return {static_cast<T>(a / b), static_cast<T>(a % b)}; }\n"
             << "inline int64_t ail_popcnt(uint64_t u) { int64_t c=0; while(u){c+=int64_t(u&1ULL);u>>=1;} return c; }\n"
             << "inline int64_t ail_clz(uint64_t u) { if(u==0)return 64; int64_t c=0; while((u&(1ULL<<63))==0){++c;u<<=1;} return c; }\n"
-            << "inline int64_t ail_pow(int64_t a, int64_t b) { if (b < 0) throw std::runtime_error(\"Negative pow\"); int64_t r=1; for(int64_t i=0;i<b;++i) r*=a; return r; }\n"
+            << "inline int64_t ail_pow(int64_t a, int64_t b) { if (b < 0) throw std::runtime_error(\"Negative exponent for Int pow\"); uint64_t r=1, x=static_cast<uint64_t>(a); for(;b>0;b>>=1,x*=x) if(b&1) r*=x; return static_cast<int64_t>(r); }\n"
+            << "template <typename T> inline T ail_clamp(T v, T lo, T hi) { return std::max(lo, std::min(v, hi)); }\n"
+            << "inline int64_t ail_shift(int64_t n) { if (n < 0 || n > 63) throw std::runtime_error(\"Shift amount out of range (0..63)\"); return n; }\n"
+            << "using AilBytes = std::shared_ptr<std::vector<uint8_t>>;\n"
+            << "inline AilBytes ail_bytes_new(int64_t n) { if (n < 0) throw std::runtime_error(\"Negative bytes size\"); return std::make_shared<std::vector<uint8_t>>(static_cast<size_t>(n), 0); }\n"
+            << "inline uint8_t ail_bytes_get(const AilBytes& a, int64_t i) { if (i < 0 || static_cast<size_t>(i) >= a->size()) throw std::runtime_error(\"Bytes index out of bounds\"); return (*a)[static_cast<size_t>(i)]; }\n"
+            << "inline void ail_bytes_set(const AilBytes& a, int64_t i, int64_t v) { if (i < 0 || static_cast<size_t>(i) >= a->size()) throw std::runtime_error(\"Bytes index out of bounds\"); (*a)[static_cast<size_t>(i)] = static_cast<uint8_t>(v); }\n"
+            << "inline size_t ail_pack_size(const std::string& f) { if (f==\"u8\"||f==\"i8\") return 1; if (f==\"u16\"||f==\"i16\") return 2; if (f==\"u32\"||f==\"i32\") return 4; if (f==\"u64\"||f==\"i64\") return 8; throw std::runtime_error(\"pack/unpack: unknown format '\" + f + \"'\"); }\n"
             << "inline double ail_pow(double a, double b) { return std::pow(a, b); }\n"
-            << "inline double ail_sqrt(double a) { if (a < 0.0) throw std::runtime_error(\"sqrt of negative\"); return std::sqrt(a); }\n"
+            << "inline double ail_sqrt(double a) { if (a < 0.0) throw std::runtime_error(\"sqrt of negative number\"); return std::sqrt(a); }\n"
             << "inline std::string ail_upper(std::string s) { for (char& c : s) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c))); return s; }\n"
             << "inline std::string ail_lower(std::string s) { for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c))); return s; }\n"
             << "inline std::string ail_trim(const std::string& s) { size_t b=0, e=s.size(); while(b<e&&std::isspace(static_cast<unsigned char>(s[b])))++b; while(e>b&&std::isspace(static_cast<unsigned char>(s[e-1])))--e; return s.substr(b, e-b); }\n"
-            << "inline std::string ail_slice(const std::string& s, int64_t a, int64_t b) { if (a < 0 || b < a || static_cast<size_t>(b) > s.size()) throw std::runtime_error(\"Slice OOB\"); return s.substr(a, b - a); }\n"
+            << "inline std::string ail_str_at(const std::string& s, int64_t i) { if (i < 0 || static_cast<size_t>(i) >= s.size()) throw std::runtime_error(\"String index out of bounds\"); return std::string(1, s[static_cast<size_t>(i)]); }\n"
+            << "inline std::string ail_slice(const std::string& s, int64_t a, int64_t b) { if (a < 0 || b < a || static_cast<size_t>(b) > s.size()) throw std::runtime_error(\"String slice out of bounds\"); return s.substr(a, b - a); }\n"
             << "inline std::string ail_replace(std::string s, const std::string& o, const std::string& n) { if (o.empty()) return s; size_t p=0; while((p=s.find(o,p))!=std::string::npos){s.replace(p,o.size(),n);p+=n.size();} return s; }\n"
             << "inline std::string ail_ftos(double d) { std::ostringstream oss; oss << d; return oss.str(); }\n"
             << "inline std::string ail_pad_int(int64_t v, int w) { std::string s = std::to_string(v); if (v >= 0 && static_cast<int>(s.size()) < w) s.insert(0, static_cast<size_t>(w) - s.size(), '0'); return s; }\n"
@@ -1183,12 +1271,12 @@ public:
             << "inline std::shared_ptr<std::vector<std::string>> ail_split(const std::string& s, const std::string& sep) { if (sep.empty()) throw std::runtime_error(\"split: empty separator (use fields for whitespace)\"); return ail_fields(s, sep); }\n"
             << "inline std::string ail_join(const std::shared_ptr<std::vector<std::string>>& v, const std::string& sep) { std::string o; for(size_t i=0;i<v->size();++i){if(i>0)o+=sep;o+=(*v)[i];} return o; }\n"
             << "inline std::optional<std::string> ail_re_find(const std::string& pat, const std::string& s) { std::smatch m; if (std::regex_search(s, m, std::regex(pat))) return m[0].str(); return std::nullopt; }\n"
-            << "inline std::shared_ptr<std::vector<uint8_t>> ail_pack(const std::string& fmt, int64_t v, int64_t big) { size_t n=(fmt==\"u8\"||fmt==\"i8\")?1:((fmt==\"u16\"||fmt==\"i16\")?2:((fmt==\"u32\"||fmt==\"i32\")?4:8)); auto r=std::make_shared<std::vector<uint8_t>>(n); uint64_t u=static_cast<uint64_t>(v); for(size_t i=0;i<n;++i){size_t sh=big?(n-1-i)*8:i*8;(*r)[i]=static_cast<uint8_t>((u>>sh)&0xFF);} return r; }\n"
-            << "inline int64_t ail_unpack(const std::string& fmt, const std::shared_ptr<std::vector<uint8_t>>& bs, int64_t big) { size_t n=(fmt==\"u8\"||fmt==\"i8\")?1:((fmt==\"u16\"||fmt==\"i16\")?2:((fmt==\"u32\"||fmt==\"i32\")?4:8)); uint64_t u=0; for(size_t i=0;i<n;++i){size_t sh=big?(n-1-i)*8:i*8;u|=static_cast<uint64_t>((*bs)[i])<<sh;} if(fmt==\"i8\")return static_cast<int8_t>(u); if(fmt==\"i16\")return static_cast<int16_t>(u); if(fmt==\"i32\")return static_cast<int32_t>(u); return static_cast<int64_t>(u); }\n"
-            << "inline AilRes<std::string, std::string> ail_read_text(const std::string& p) { std::ifstream f(p); if(!f) return AilRes<std::string, std::string>::err(\"Cannot open\"); std::ostringstream ss; ss<<f.rdbuf(); return AilRes<std::string, std::string>::ok(ss.str()); }\n"
-            << "inline AilRes<bool, std::string> ail_write_text(const std::string& p, const std::string& s) { std::ofstream f(p); if(!f) return AilRes<bool, std::string>::err(\"Cannot write\"); f<<s; return AilRes<bool, std::string>::ok(true); }\n"
-            << "inline AilRes<std::shared_ptr<std::vector<uint8_t>>, std::string> ail_read_bytes(const std::string& p) { std::ifstream f(p, std::ios::binary); if(!f) return AilRes<std::shared_ptr<std::vector<uint8_t>>, std::string>::err(\"Cannot open\"); return AilRes<std::shared_ptr<std::vector<uint8_t>>, std::string>::ok(std::make_shared<std::vector<uint8_t>>(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>())); }\n"
-            << "inline AilRes<bool, std::string> ail_write_bytes(const std::string& p, const std::shared_ptr<std::vector<uint8_t>>& d) { std::ofstream f(p, std::ios::binary); if(!f) return AilRes<bool, std::string>::err(\"Cannot write\"); f.write(reinterpret_cast<const char*>(d->data()), static_cast<std::streamsize>(d->size())); return AilRes<bool, std::string>::ok(true); }\n"
+            << "inline std::shared_ptr<std::vector<uint8_t>> ail_pack(const std::string& fmt, int64_t v, int64_t big) { size_t n=ail_pack_size(fmt); auto r=std::make_shared<std::vector<uint8_t>>(n); uint64_t u=static_cast<uint64_t>(v); for(size_t i=0;i<n;++i){size_t sh=big?(n-1-i)*8:i*8;(*r)[i]=static_cast<uint8_t>((u>>sh)&0xFF);} return r; }\n"
+            << "inline int64_t ail_unpack(const std::string& fmt, const std::shared_ptr<std::vector<uint8_t>>& bs, int64_t big) { size_t n=ail_pack_size(fmt); if (bs->size() < n) throw std::runtime_error(\"unpack: insufficient bytes\"); uint64_t u=0; for(size_t i=0;i<n;++i){size_t sh=big?(n-1-i)*8:i*8;u|=static_cast<uint64_t>((*bs)[i])<<sh;} if(fmt==\"i8\")return static_cast<int8_t>(u); if(fmt==\"i16\")return static_cast<int16_t>(u); if(fmt==\"i32\")return static_cast<int32_t>(u); return static_cast<int64_t>(u); }\n"
+            << "inline AilRes<std::string, std::string> ail_read_text(const std::string& p) { std::ifstream f(p); if(!f) return AilRes<std::string, std::string>::err(\"Cannot open file\"); std::ostringstream ss; ss<<f.rdbuf(); return AilRes<std::string, std::string>::ok(ss.str()); }\n"
+            << "inline AilRes<bool, std::string> ail_write_text(const std::string& p, const std::string& s) { std::ofstream f(p); if(!f) return AilRes<bool, std::string>::err(\"Cannot write file\"); f<<s; return AilRes<bool, std::string>::ok(true); }\n"
+            << "inline AilRes<std::shared_ptr<std::vector<uint8_t>>, std::string> ail_read_bytes(const std::string& p) { std::ifstream f(p, std::ios::binary); if(!f) return AilRes<std::shared_ptr<std::vector<uint8_t>>, std::string>::err(\"Cannot open binary file\"); return AilRes<std::shared_ptr<std::vector<uint8_t>>, std::string>::ok(std::make_shared<std::vector<uint8_t>>(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>())); }\n"
+            << "inline AilRes<bool, std::string> ail_write_bytes(const std::string& p, const std::shared_ptr<std::vector<uint8_t>>& d) { std::ofstream f(p, std::ios::binary); if(!f) return AilRes<bool, std::string>::err(\"Cannot write binary file\"); f.write(reinterpret_cast<const char*>(d->data()), static_cast<std::streamsize>(d->size())); return AilRes<bool, std::string>::ok(true); }\n"
             << "inline bool ail_file_exists(const std::string& p) { std::ifstream f(p); return f.good(); }\n"
             << "inline int64_t ail_hash(const std::string& s) { uint64_t h=14695981039346656037ULL; for(unsigned char c:s){h^=c;h*=1099511628211ULL;} return static_cast<int64_t>(h); }\n"
             << "inline int64_t ail_hash(int64_t v) { uint64_t h=14695981039346656037ULL, x=static_cast<uint64_t>(v); for(int i=0;i<8;++i){h^=(x&0xFF);h*=1099511628211ULL;x>>=8;} return static_cast<int64_t>(h); }\n"
@@ -1224,10 +1312,10 @@ public:
         emit_type_decls(out);
 
         for (const auto& [name, def] : fns) {
-            out << cpp_type(def.get("returns").as_string()) << " fn_" << name << "(int __depth";
+            out << cpp_type(def.get("returns").as_string()) << " fn_" << cid(name) << "(int __depth";
             if (def.has("params")) {
                 for (const auto& p : def.get("params").as_array())
-                    out << ", " << cpp_type(p.get("type").as_string()) << " v_" << p.get("name").as_string();
+                    out << ", " << cpp_type(p.get("type").as_string()) << " v_" << cid(p.get("name").as_string());
             }
             out << ");\n";
         }
@@ -1237,13 +1325,13 @@ public:
             std::string ret_t = resolve_t(def.get("returns").as_string());
             cur_ret_type_ = ret_t;
             std::map<std::string, std::string> env;
-            out << cpp_type(ret_t) << " fn_" << name << "(int __depth";
+            out << cpp_type(ret_t) << " fn_" << cid(name) << "(int __depth";
             if (def.has("params")) {
                 for (const auto& p : def.get("params").as_array()) {
                     std::string pt = resolve_t(p.get("type").as_string());
                     std::string pn = p.get("name").as_string();
                     env[pn] = pt;
-                    out << ", " << cpp_type(pt) << " v_" << pn;
+                    out << ", " << cpp_type(pt) << " v_" << cid(pn);
                 }
             }
             out << ") {\n"
@@ -1260,15 +1348,18 @@ public:
                 }
                 out << "}\n\n";
             } else {
-                out << "    " << cpp_type(ret_t) << " v_result{};\n";
-                emit_assign_expr(def.get("body"), "v_result", env, out, "    ");
+                // Not v_result: a local variable or parameter may be called `result`
+                out << "    " << cpp_type(ret_t) << " __ret{};\n";
+                emit_assign_expr(def.get("body"), "__ret", env, out, "    ");
                 if (def.has("post")) {
                     auto penv = env;
                     penv["result"] = ret_t;
+                    out << "    { [[maybe_unused]] const auto& v_result = __ret;\n";
                     for (const auto& po : def.get("post").as_array())
                         out << "    if (!(" << gen_expr(po, penv) << ")) throw std::runtime_error(\"Postcondition failed in " << name << "\");\n";
+                    out << "    }\n";
                 }
-                out << "    return v_result;\n}\n\n";
+                out << "    return __ret;\n}\n\n";
             }
         }
 
@@ -1296,14 +1387,14 @@ public:
                     std::string pt = resolve_t(p.get("type").as_string());
                     penv[pn] = pt;
                     if (is_int_type(pt)) {
-                        out << "            " << cpp_type(pt) << " v_" << pn << " = static_cast<" << cpp_type(pt) << ">("
+                        out << "            " << cpp_type(pt) << " v_" << cid(pn) << " = static_cast<" << cpp_type(pt) << ">("
                             << (is_unsigned_int_type(pt) ? "(__rng() % 1000)" : "(static_cast<int64_t>(__rng() % 2001) - 1000)") << ");\n";
                     } else if (is_float_type(pt)) {
-                        out << "            " << cpp_type(pt) << " v_" << pn << " = static_cast<" << cpp_type(pt) << ">(static_cast<int64_t>(__rng() % 2001) - 1000) / 10.0;\n";
+                        out << "            " << cpp_type(pt) << " v_" << cid(pn) << " = static_cast<" << cpp_type(pt) << ">(static_cast<int64_t>(__rng() % 2001) - 1000) / 10.0;\n";
                     } else if (pt == "Bool") {
-                        out << "            bool v_" << pn << " = ((__rng() & 1) != 0);\n";
+                        out << "            bool v_" << cid(pn) << " = ((__rng() & 1) != 0);\n";
                     } else {
-                        out << "            " << cpp_type(pt) << " v_" << pn << "{};\n";
+                        out << "            " << cpp_type(pt) << " v_" << cid(pn) << "{};\n";
                     }
                 }
                 out << "            if (!(" << gen_expr(pr.get("body"), penv) << ")) { std::cerr << \"[PROP] FAIL: " << pname << "\\n\"; return 1; }\n";
@@ -1313,10 +1404,10 @@ public:
         if (prog_.has("entry")) {
             std::string entry = prog_.get("entry").as_string();
             if (fn_returns_[entry] == "Void") {
-                out << "        fn_" << entry << "(0);\n"
+                out << "        fn_" << cid(entry) << "(0);\n"
                     << "        std::cout << \"[AOT RUN] " << entry << "() => Void\\n\";\n";
             } else {
-                out << "        auto res = fn_" << entry << "(0);\n"
+                out << "        auto res = fn_" << cid(entry) << "(0);\n"
                     << "        std::cout << \"[AOT RUN] " << entry << "() => \"; ail_print_any(std::cout, res); std::cout << \"\\n\";\n";
             }
         }

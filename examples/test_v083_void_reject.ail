@@ -1,0 +1,4 @@
+; v0.8.3: void is not a value
+(mod test_v083_void_reject
+  (fn main () i64 (val t (tup 1 (when false 0))) (tup_get t 0))
+  (entry main))

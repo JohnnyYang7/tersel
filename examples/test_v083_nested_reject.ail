@@ -1,0 +1,8 @@
+; Must be rejected: g holds a container of the caller, so changing its elements needs !(mut)
+(mod test_v083_nested_reject
+  (fn f ((p (Vec i64))) i64
+    (var g (vec_lit (Vec i64)))
+    (for i 0 2
+      (when (> i 0) (vec_push (at g 0) 1))
+      (vec_push g p))
+    (len g)))

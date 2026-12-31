@@ -6,6 +6,7 @@
 #include "typecheck.hpp"
 #include "vm.hpp"
 #include "codegen.hpp"
+#include "guide.hpp"
 #include "indent_fix.hpp"
 
 #include <cstdlib>
@@ -79,9 +80,11 @@ void print_usage(std::ostream& os) {
        << "  tersel <check|test|run|fmt|fix> <file>\n"
        << "  tersel build <file> <output_exe> [--link <file_or_lib>] [-l<lib>] [-L<dir>]\n"
        << "  tersel patch <file> <fn_name> <patch_file_or_sexpr>\n"
+       << "  tersel guide\n"
        << "  tersel --version | --help\n"
        << "\n"
        << "Notes:\n"
+       << "  guide prints a short language reference to give to an AI model that writes Tersel.\n"
        << "  fix repairs unbalanced ')' at line ends from the indentation, if the result passes check.\n"
        << "  check/test/run/fmt/fix/patch use the built-in VM and need no C++ compiler.\n"
        << "  build (AOT) needs a C++17 compiler: g++ by default, or set TERSEL_CXX\n"
@@ -176,6 +179,10 @@ static int tersel_main(int argc, char** argv) {
         const std::string a1 = argv[1];
         if (a1 == "--version" || a1 == "-V" || a1 == "version") {
             std::cout << ailang::tersel_version_string() << "\n";
+            return 0;
+        }
+        if (a1 == "guide") {
+            std::cout << ailang::guide_text;
             return 0;
         }
         if (a1 == "--help" || a1 == "-h" || a1 == "help") {

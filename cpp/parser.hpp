@@ -513,14 +513,17 @@ class SExprParser {
 
     // A body is one expression, or several items read like (do ...).
     static JsonValue sexpr_to_body(const std::vector<SExpr>& items, size_t start_idx) {
-        return start_idx + 1 == items.size() ? sexpr_to_expr(items[start_idx]) : desugar_do(items, start_idx);
+        const auto& first = items[start_idx];
+        const bool binds = first.kind == SExpr::Kind::List && !first.items.empty() && first.items[0].kind == SExpr::Kind::Symbol &&
+                           (first.items[0].text == "val" || first.items[0].text == "var");
+        return start_idx + 1 == items.size() && !binds ? sexpr_to_expr(first) : desugar_do(items, start_idx);
     }
 
     static JsonValue apply_lam_or_fn(const SExpr& fn_node, const std::string& arg_var) {
         JsonObject var_ref;
         var_ref["op"] = JsonValue(std::string("var"));
         var_ref["name"] = JsonValue(arg_var);
-        if (fn_node.kind == SExpr::Kind::List && fn_node.items.size() == 3 &&
+        if (fn_node.kind == SExpr::Kind::List && fn_node.items.size() >= 3 &&
             fn_node.items[0].kind == SExpr::Kind::Symbol && fn_node.items[0].text == "lam" &&
             fn_node.items[1].kind == SExpr::Kind::List && fn_node.items[1].items.size() == 1 &&
             fn_node.items[1].items[0].kind == SExpr::Kind::Symbol) {
@@ -528,7 +531,7 @@ class SExprParser {
             let_obj["op"] = JsonValue(std::string("let"));
             let_obj["name"] = JsonValue(fn_node.items[1].items[0].text);
             let_obj["value"] = JsonValue(var_ref);
-            let_obj["in"] = sexpr_to_expr(fn_node.items[2]);
+            let_obj["in"] = sexpr_to_body(fn_node.items, 2);
             return JsonValue(std::move(let_obj));
         }
         if (fn_node.kind == SExpr::Kind::Symbol) {
@@ -540,7 +543,7 @@ class SExprParser {
             call_obj["args"] = JsonValue(std::move(args));
             return JsonValue(std::move(call_obj));
         }
-        throw ValidationError("Pipeline step expects (lam (x) body) or function symbol");
+        throw ValidationError("Pipeline step expects (lam (x) body...) or function symbol");
     }
 
     static JsonValue desugar_pipe(const std::vector<SExpr>& items) {
@@ -609,10 +612,10 @@ class SExprParser {
             if (term.items.size() != 3) throw ValidationError("fold requires (fold init (lam (acc x) body))");
             init_acc = sexpr_to_expr(term.items[1]);
             const auto& lam = term.items[2];
-            if (lam.kind != SExpr::Kind::List || lam.items.size() != 3 || lam.items[0].text != "lam" || lam.items[1].items.size() != 2)
+            if (lam.kind != SExpr::Kind::List || lam.items.size() < 3 || lam.items[0].text != "lam" || lam.items[1].items.size() != 2)
                 throw ValidationError("fold requires (lam (acc x) body)");
             JsonObject l2; l2["op"] = JsonValue(std::string("let")); l2["name"] = JsonValue(lam.items[1].items[1].text);
-            l2["value"] = make_var(cur_var); l2["in"] = sexpr_to_expr(lam.items[2]);
+            l2["value"] = make_var(cur_var); l2["in"] = sexpr_to_body(lam.items, 2);
             JsonObject l1; l1["op"] = JsonValue(std::string("let")); l1["name"] = JsonValue(lam.items[1].items[0].text);
             l1["value"] = make_var(acc_var); l1["in"] = JsonValue(std::move(l2));
             JsonObject seqo; seqo["op"] = JsonValue(std::string("seq"));
@@ -787,7 +790,8 @@ class SExprParser {
             return acc;
         }
         if (bin_ops.count(op)) {
-            if (node.items.size() != 3) throw ValidationError("Binary op '" + op + "' requires 2 args");
+            if (node.items.size() != 3) throw ValidationError("Binary op '" + op + "' requires 2 args" +
+                                                               (op == "sub" && node.items.size() == 2 ? " (to negate x, write (- 0 x))" : ""));
             obj["op"] = JsonValue(op);
             obj["left"] = sexpr_to_expr(node.items[1]);
             obj["right"] = sexpr_to_expr(node.items[2]);
@@ -1233,12 +1237,12 @@ class SExprParser {
             obj["op"] = JsonValue(op);
             obj["vec"] = sexpr_to_expr(node.items[1]);
             const auto& f = node.items[2];
-            if (f.kind == SExpr::Kind::List && f.items.size() == 3 &&
+            if (f.kind == SExpr::Kind::List && f.items.size() >= 3 &&
                 f.items[0].kind == SExpr::Kind::Symbol && f.items[0].text == "lam" &&
                 f.items[1].kind == SExpr::Kind::List && f.items[1].items.size() == 1 &&
                 f.items[1].items[0].kind == SExpr::Kind::Symbol) {
                 obj["var"] = JsonValue(f.items[1].items[0].text);
-                obj["key"] = sexpr_to_expr(f.items[2]);
+                obj["key"] = sexpr_to_body(f.items, 2);
             } else if (f.kind == SExpr::Kind::Symbol) {
                 obj["var"] = JsonValue(std::string(kSortByFnVar));
                 obj["key"] = apply_lam_or_fn(f, kSortByFnVar);

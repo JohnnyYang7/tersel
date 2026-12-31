@@ -1,0 +1,4 @@
+; v0.8.3: the entry function takes no parameters
+(mod test_v083_entry_reject
+  (fn main ((n i64)) i64 n)
+  (entry main))

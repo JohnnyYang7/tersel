@@ -1,6 +1,6 @@
 # Tersel Language Specification
 
-Target: v0.8.2
+Target: v0.8.3
 
 English | [日本語](Document/jp/SPEC_jp.md)
 
@@ -40,7 +40,7 @@ Source files use `.tsl` (with `.ail` and `.compact.ail` supported for backward c
 
 ### Bindings & Flat Blocks
 - `(do stmt1 stmt2 ... last_expr)` — flat sequential block
-- **Bodies** *(since v0.8.1)*: the body of `fn`, `when`, `while`, `for`, `forr`, a `cond` branch and a `match` arm may hold several items, with no `do`. `if` branches take one expression each: use `(do ...)` there.
+- **Bodies** *(since v0.8.1)*: the body of `fn`, `when`, `while`, `for`, `forr`, a `cond` branch, a `match` arm and a `lam` *(since v0.8.3)* may hold several items, with no `do`. `if` branches take one expression each: use `(do ...)` there.
 - `(val name expr)` / `(var name expr)` — local binding inside `do` (or `(let name val body)`)
 - `(guard cond fallback)` — go on if `cond` holds; otherwise skip the rest of this body and make `fallback` its value. At the top of a function body that returns `fallback`; in a nested body only that body ends
 - `(= name expr)` — variable reassignment (`set`)
@@ -75,10 +75,10 @@ Source files use `.tsl` (with `.ail` and `.compact.ail` supported for backward c
 ### Numeric & Bitwise Operations
 - Arithmetic (same numeric type `i64` or `f64`): `+`, `-`, `*`, `/`, `pow`, `abs`, `min`, `max`
 - **Variadic `+` and `*`** *(since v0.7.3)*: `(+ a b c ...)` and `(* a b c ...)` accept 2 or more arguments, folded left-associatively (`(+ (+ a b) c)`) to preserve binary `f64` rounding, and formatted flat by `tersel fmt`. (`-` and `/` remain binary.)
-- Integer only: `%` (`mod`), `&`, `|`, `^`, `~`, `<<`, `>>`
+- Integer only: `%` (`mod`), `&`, `|`, `^`, `~`, `<<`, `>>`. A shift amount outside 0..63 is a runtime error *(since v0.8.3)*
 - Float only: `sqrt`
 - Conversions: `to_float` (`i64 -> f64`), `to_int` (`f64 -> i64`)
-- **Wrapping & Bit/Math Ops** *(since v0.5)*: `+%`, `-%`, `*%`, `divmod`, `popcnt`, `clz`, `clamp`, `sin`, `cos`, `tan`, `exp`, `log`, `floor`, `ceil`, `round`
+- **Wrapping & Bit/Math Ops** *(since v0.5)*: `+%`, `-%`, `*%`, `divmod`, `popcnt`, `clz`, `clamp`, `sin`, `cos`, `tan`, `exp`, `log`, `floor`, `ceil`, `round`. `(clamp x lo hi)` is `(max lo (min x hi))`
 
 ### Comparison, Logic & I/O
 - `==`, `!=` (same non-void type -> `bool`): deep, exact comparison by value, containers included
@@ -107,6 +107,7 @@ Source files use `.tsl` (with `.ail` and `.compact.ail` supported for backward c
 - **Strict `!(mut)` Effect Isolation** *(since v0.7)*:
   - In-place container mutations (`put`, `vec_push`, `vec_pop`, `sb_push`, `sb_fmt`, `map_put`, `map_del`, `madd`, `set_add`, `set_del`, `bytes_set`, `sort`, `sort_by`, `heap_push`, `heap_pop`) require `!(mut)` unless the target is provably a freshly allocated local container (`vec`, `vec_new`, `vec_lit`, `arr_fixed`, `sbuf`, `map_new`, `set_new`, `bytes_new`, `pack`, `scan_lines`, `fields`, `split`, `keys`, or a call to a function that always returns a container it allocated *(since v0.8.1)*).
   - Calling a `!(mut)` Tersel function with only fresh local containers does not require `!(mut)` on the caller.
+  - The containers inside a local `Vec`, `Arr` or `Map` are local too, when the function allocated everything it stored there: `(vec_push (at g i) x)` *(since v0.8.3)*. This holds for one level of nesting; storing a container of the caller anywhere in the function turns it off for that variable.
 - **Deterministic Cleanup & Verification** *(since v0.5)*: `(defer expr)`, `(prop name ((x Type)...) body)`, `tersel patch <file> <fn> <patch>`
 
 ## 6. Modules, Filesystem I/O & C ABI FFI
@@ -127,6 +128,7 @@ tersel run   <file>
 tersel build <file> <output_exe>
 tersel fmt   <file>
 tersel fix   <file>
+tersel guide
 tersel patch <file> <fn> <patch>
 ```
 
@@ -137,6 +139,7 @@ tersel patch <file> <fn> <patch>
   When a new form starts at or left of the indentation of a still-open list, the innermost such list is reported as the likely culprit: `unclosed '(' opened at line 4: (val b ... (probably missing ')' before line 5)`. If the module closes early, the error names the `)` that closed it (`the module was closed by ')' at line 5; extra ')' there?`).
 - **`tersel fix <file>`** *(since v0.8.1)*: when a file fails `check`, repairs the `)` at line ends from the indentation and writes the file only if the result passes `check`. It prints each changed line. Lists opened on a line must close before a line indented the same or less; lines at the same indent share a parent. `check` stays strict and names the repair in a `[HINT]`. Tools that run generated code should call `fix` first.
 - **`tersel fmt` formats the file as written**: imported modules (`use`) are not inlined and generic declarations keep their `type_params` (the resolved, monomorphized program is still type-checked first).
+- **`tersel guide`** *(since v0.8.3)*: prints [GUIDE.md](GUIDE.md), a short guide for models that write Tersel. Give a model the guide, not this specification, unless the program needs FFI, files, byte buffers or other parts the guide leaves out.
 
 ## 9. Built-in Signatures & Quick Reference
 
@@ -160,7 +163,7 @@ tersel patch <file> <fn> <patch>
 | `vec_lit` | `(vec_lit T e1 e2 ...) -> (Vec T)` | Empty: `(vec_lit T)` |
 | `vec_push` | `(vec_push v:(Vec T) x:T) -> void` | Appends `x` |
 | `vec_pop` | `(vec_pop v:(Vec T)) -> T` | Pops and returns last element |
-| `at` | `(at v:(Vec T) idx:i64) -> T` | Bounds-checked read |
+| `at` | `(at v:(Vec T) idx:i64) -> T` | Bounds-checked read. On a `str`: the byte at `idx` as a 1-byte `str`, i.e. the character for ASCII text *(since v0.8.3)*. `len` and `slice` count bytes too |
 | `put` | `(put v:(Vec T) idx:i64 val:T) -> void` | In-place update (returns `void`) |
 | `len` | `(len x) -> i64` | Works on `Vec`, `str`, `sbuf`, `IntArr` |
 | `sort` | `(sort v:(Vec T)) -> void` | In-place ascending sort; `T` ordered |

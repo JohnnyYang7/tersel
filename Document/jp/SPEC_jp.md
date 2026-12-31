@@ -1,6 +1,6 @@
 # Tersel 言語仕様書
 
-対象: v0.8.2
+対象: v0.8.3
 
 [English](../../SPEC.md) | 日本語
 
@@ -40,7 +40,7 @@ Tersel（初期試作名：AILang）は、AI エージェントのために設�
 
 ### 束縛とフラットブロック
 - `(do stmt1 stmt2 ... last_expr)` — フラット逐次ブロック
-- **本体** *(since v0.8.1)*: `fn`・`when`・`while`・`for`・`forr` の本体、`cond` の枝、`match` の腕には、`do` なしで複数の式を並べられる。`if` の両枝は 1 つの式なので、並べるときは `(do ...)` を使う。
+- **本体** *(since v0.8.1)*: `fn`・`when`・`while`・`for`・`forr` の本体、`cond` の枝、`match` の腕、`lam` *(since v0.8.3)* には、`do` なしで複数の式を並べられる。`if` の両枝は 1 つの式なので、並べるときは `(do ...)` を使う。
 - `(val name expr)` / `(var name expr)` — `do` ブロック内のローカル束縛（`(let name val body)` も互換）
 - `(guard cond fallback)` — `cond` が成り立てば続ける。成り立たなければ、この本体の残りを飛ばして `fallback` を本体の値にする。関数本体の直下なら `fallback` を返すことになり、入れ子の本体ではその本体だけが終わる
 - `(= name expr)` — 変数再代入（`set`）
@@ -75,10 +75,10 @@ Tersel（初期試作名：AILang）は、AI エージェントのために設�
 ### 数値・ビット演算
 - 算術演算（同一数値型 `i64` または `f64`）：`+`, `-`, `*`, `/`, `pow`, `abs`, `min`, `max`
 - **`+` / `*` の可変長化** *(since v0.7.3)*: `(+ a b c ...)` と `(* a b c ...)` が 2 引数以上を受理（`f64` の丸めを既存の 2 引数入れ子と一致させるため左結合 `(+ (+ a b) c)` に展開し、`tersel fmt` ではフラットに出力）。`-` と `/` は 2 引数のみ。
-- 整数のみ：`%` (`mod`), `&`, `|`, `^`, `~`, `<<`, `>>`
+- 整数のみ：`%` (`mod`), `&`, `|`, `^`, `~`, `<<`, `>>`。シフト量が 0〜63 の外なら実行時エラー *(since v0.8.3)*
 - 浮動小数点のみ：`sqrt`
 - 型変換：`to_float` (`i64 -> f64`), `to_int` (`f64 -> i64`)
-- **ラッピング・ビット・数学演算** *(since v0.5)*: `+%`, `-%`, `*%`, `divmod`, `popcnt`, `clz`, `clamp`, `sin`, `cos`, `tan`, `exp`, `log`, `floor`, `ceil`, `round`
+- **ラッピング・ビット・数学演算** *(since v0.5)*: `+%`, `-%`, `*%`, `divmod`, `popcnt`, `clz`, `clamp`, `sin`, `cos`, `tan`, `exp`, `log`, `floor`, `ceil`, `round`。`(clamp x lo hi)` は `(max lo (min x hi))` と同じ
 
 ### 比較・論理・I/O
 - `==`, `!=`（`void` 以外の同一型 -> `bool`）：コンテナの中身まで値で厳密に比べる
@@ -107,6 +107,7 @@ Tersel（初期試作名：AILang）は、AI エージェントのために設�
 - **厳格な `!(mut)` エフェクト分離** *(since v0.7)*:
   - 破壊的コンテナ操作（`put`, `vec_push`, `vec_pop`, `sb_push`, `sb_fmt`, `map_put`, `map_del`, `madd`, `set_add`, `set_del`, `bytes_set`, `sort`, `sort_by`, `heap_push`, `heap_pop`）は、対象が関数内で新規生成されたローカルコンテナ（`vec`, `vec_new`, `vec_lit`, `arr_fixed`, `sbuf`, `map_new`, `set_new`, `bytes_new`, `pack`, `scan_lines`, `fields`, `split`, `keys`、または自分で確保したコンテナを必ず返す関数の呼び出し *(since v0.8.1)*）であることが静的に証明できない限り `!(mut)` エフェクトを必須とする。
   - `!(mut)` 関数を呼び出す際、参照コンテナ引数がすべてローカル新規生成であれば呼び出し元に `!(mut)` を要求しない。
+  - ローカルな `Vec`・`Arr`・`Map` の中のコンテナも、そこへ入れたものをすべて自分で確保していればローカルとして扱う。例: `(vec_push (at g i) x)` *(since v0.8.3)*。入れ子は 1 段まで。関数のどこかで呼び出し元のコンテナを入れると、その変数では無効になる。
 - **後始末・検証・局所パッチ** *(since v0.5)*: `(defer expr)`, `(prop name ((x Type)...) body)`, `tersel patch <file> <fn> <patch>`
 
 ## 6. モジュール・ファイル I/O・C ABI FFI
@@ -127,6 +128,7 @@ tersel run   <file>
 tersel build <file> <output_exe>
 tersel fmt   <file>
 tersel fix   <file>
+tersel guide
 tersel patch <file> <fn> <patch>
 ```
 
@@ -137,6 +139,7 @@ tersel patch <file> <fn> <patch>
   まだ閉じていないリストの行インデント以下から新しい式が始まった場合は、その一番内側のリストを閉じ忘れの候補として示す（`unclosed '(' opened at line 4: (val b ... (probably missing ')' before line 5)`）。モジュールが途中で閉じた場合は、閉じた `)` の行を示す（`the module was closed by ')' at line 5; extra ')' there?`）。
 - **`tersel fix <file>`** *(since v0.8.1)*: `check` に落ちるファイルの行末の `)` を字下げから直し、結果が `check` を通るときだけ書き込む。直した行を表示する。ある行で開いたリストは、同じか浅い字下げの行の前で閉じる。同じ字下げの行は同じ親を持つ。`check` は厳密なままで、直せるときは `[HINT]` で知らせる。生成されたコードを動かすツールは、先に `fix` を呼ぶとよい。
 - **`tersel fmt` は書かれたままのファイルを整形**: `use` した先の定義を取り込まず、ジェネリクスの `type_params` も保つ（型検査は従来どおり `use` 解決・単相化の後に行う）。
+- **`tersel guide`** *(since v0.8.3)*: Tersel を書くモデル向けの短い手引き [GUIDE.md](../../GUIDE.md) を表示する。モデルには、この仕様書ではなく手引きを渡す。FFI・ファイル・バイト列など、手引きにない機能が必要なときだけ仕様書を使う。
 
 ## 9. 組み込み関数シグネチャ・クイックリファレンス
 
@@ -160,7 +163,7 @@ tersel patch <file> <fn> <patch>
 | `vec_lit` | `(vec_lit T e1 e2 ...) -> (Vec T)` | 空は `(vec_lit T)` |
 | `vec_push` | `(vec_push v:(Vec T) x:T) -> void` | 末尾に `x` を追加 |
 | `vec_pop` | `(vec_pop v:(Vec T)) -> T` | 末尾を取り出して返す |
-| `at` | `(at v:(Vec T) idx:i64) -> T` | 境界検査付き読み取り |
+| `at` | `(at v:(Vec T) idx:i64) -> T` | 境界検査付き読み取り。`str` では、`idx` の位置の 1 バイトを `str` で返す。ASCII なら 1 文字 *(since v0.8.3)*。`len` と `slice` もバイト単位 |
 | `put` | `(put v:(Vec T) idx:i64 val:T) -> void` | インプレース更新（戻り値 `void`） |
 | `len` | `(len x) -> i64` | `Vec`, `str`, `sbuf`, `IntArr` に対応 |
 | `sort` | `(sort v:(Vec T)) -> void` | インプレース昇順ソート。`T` は順序のある型 |

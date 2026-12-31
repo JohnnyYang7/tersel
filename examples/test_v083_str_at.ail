@@ -1,0 +1,20 @@
+; v0.8.3: `at` on a string gives one character as a `str`
+(mod test_v083_str_at
+  (fn reverse ((s str)) str
+    (var sb (sbuf))
+    (forr i (- (len s) 1) 0 -1 (sb_push sb (at s i)))
+    (sb_str sb))
+  (fn digits ((s str)) i64
+    (var n 0)
+    (|> s (each (lam (c) (match (parse_int c) ((some d) (+= n d)) (none (+= n 0))))))
+    n)
+  (fn first_of ((xs (Vec str)) (i i64)) str (at (at xs i) 0))
+  (fn vowels ((s str)) (Vec str)
+    (|> s (filter (lam (c) (str_contains "aeiou" c))) (collect str)))
+  (test t_rev (reverse "abc") "cba")
+  (test t_empty (reverse "") "")
+  (test t_digits (digits "a1b22") 5)
+  (test t_nested (first_of (vec_lit str "xy" "zw") 1) "z")
+  (test t_vowels (vowels "tersel is") (vec_lit str "e" "e" "i"))
+  (fn main () str (reverse "tersel"))
+  (entry main))
