@@ -134,7 +134,7 @@ AILANG_MEM_STATS=1 ./tersel run examples/pi_10000_v04.ail
 
 ## Repository Layout
 
-- [SPEC.md](SPEC.md) — Tersel language specification (target: v0.8.3) ([日本語](Document/jp/SPEC_jp.md))
+- [SPEC.md](SPEC.md) — Tersel language specification (target: v0.8.4) ([日本語](Document/jp/SPEC_jp.md))
 - [GUIDE.md](GUIDE.md) — Short guide for models that write Tersel (`tersel guide`)
 - [AGENTS.md](AGENTS.md) — Project design principles & development guidelines ([日本語](Document/jp/AGENTS_JP.md))
 - [cpp/](cpp/) — C++17 reference implementation (`ast.hpp`, `parser.hpp`, `typecheck.hpp`, `vm.hpp`, `codegen.hpp`, `ailang.cpp`)

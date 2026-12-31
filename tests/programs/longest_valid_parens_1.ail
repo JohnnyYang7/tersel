@@ -1,0 +1,36 @@
+(mod solution
+  (fn solve ((s str)) i64
+    (do
+      (var n (len s))
+      (var dp (vec_new i64 (+ n 1) 0))
+      (var best 0)
+      (for i 1 n
+        (when (== (slice s i (+ i 1)) ")")
+          (do
+            (if (== (slice s (- i 1) i) "(")
+              (put dp i (+ 2 (if (>= i 2) (at dp (- i 2)) 0)))
+              (do
+                (var j (- (- i (at dp (- i 1))) 1))
+                (when (and (>= j 0) (== (slice s j (+ j 1)) "("))
+                  (put dp i (+ (+ (at dp (- i 1)) 2) (if (>= j 1) (at dp (- j 1)) 0))))))
+            (when (> (at dp i) best)
+              (= best (at dp i))))))
+      best))
+
+  (test t1 (solve "(()") 2)
+  (test t2 (solve ")()())") 4)
+  (test t3 (solve "") 0)
+  (test bench_c0 (solve "(()") 2)
+  (test bench_c1 (solve ")()())") 4)
+  (test bench_c2 (solve "") 0)
+  (test bench_c3 (solve "(") 0)
+  (test bench_c4 (solve ")") 0)
+  (test bench_c5 (solve "()") 2)
+  (test bench_c6 (solve "()(())") 6)
+  (test bench_c7 (solve "(()(((()") 2)
+  (test bench_c8 (solve ")))(((") 0)
+  (test bench_c9 (solve "((()))())") 8)
+  (test bench_c10 (solve "()(()()") 4)
+  (test bench_c11 (solve "(()()(()))") 10)
+  (test bench_c12 (solve ")(()(()())(") 8)
+)

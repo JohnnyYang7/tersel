@@ -1,0 +1,66 @@
+(mod solution
+  (fn chr_at ((s str) (i i64)) str
+    (if (< i (len s)) (slice s i (+ i 1)) ""))
+
+  (fn skip_sp ((s str) (i i64)) i64
+    (if (== (chr_at s i) " ") (skip_sp s (+ i 1)) i))
+
+  (fn dig ((s str) (i i64)) i64
+    (match (parse_int (chr_at s i)) ((some d) d) (none (- 0 1))))
+
+  (fn read_num ((s str) (i i64) (acc i64)) (Tuple i64 i64)
+    (val d (dig s i))
+    (if (< d 0) (tup acc i) (read_num s (+ i 1) (+ (* acc 10) d))))
+
+  (fn pf ((s str) (i i64)) (Tuple i64 i64)
+    (val j (skip_sp s i))
+    (cond ((== (chr_at s j) "(")
+           (val e (pe s (+ j 1)))
+           (tup (tup_get e 0) (+ (skip_sp s (tup_get e 1)) 1)))
+          (_ (read_num s j 0))))
+
+  (fn pt_rest ((s str) (i i64) (acc i64)) (Tuple i64 i64)
+    (val j (skip_sp s i))
+    (cond ((== (chr_at s j) "*")
+           (val r (pf s (+ j 1)))
+           (pt_rest s (tup_get r 1) (* acc (tup_get r 0))))
+          (_ (tup acc j))))
+
+  (fn pt ((s str) (i i64)) (Tuple i64 i64)
+    (val f (pf s i))
+    (pt_rest s (tup_get f 1) (tup_get f 0)))
+
+  (fn pe_rest ((s str) (i i64) (acc i64)) (Tuple i64 i64)
+    (val j (skip_sp s i))
+    (cond ((== (chr_at s j) "+")
+           (val r (pt s (+ j 1)))
+           (pe_rest s (tup_get r 1) (+ acc (tup_get r 0))))
+          ((== (chr_at s j) "-")
+           (val r (pt s (+ j 1)))
+           (pe_rest s (tup_get r 1) (- acc (tup_get r 0))))
+          (_ (tup acc j))))
+
+  (fn pe ((s str) (i i64)) (Tuple i64 i64)
+    (val t (pt s i))
+    (pe_rest s (tup_get t 1) (tup_get t 0)))
+
+  (fn solve ((expr str)) i64
+    (tup_get (pe expr 0) 0))
+
+  (test t_prec (solve "1 + 2 * 3") 7)
+  (test t_paren (solve "(1+2)*3") 9)
+  (test t_left (solve "10-4-3") 3)
+  (test bench_c0 (solve "1 + 2 * 3") 7)
+  (test bench_c1 (solve "(1+2)*3") 9)
+  (test bench_c2 (solve "10-4-3") 3)
+  (test bench_c3 (solve "7") 7)
+  (test bench_c4 (solve "2*(3+4)*5") 70)
+  (test bench_c5 (solve "((((5))))") 5)
+  (test bench_c6 (solve "1-(2-(3-4))") -2)
+  (test bench_c7 (solve "12 * 12 - 11*13") 1)
+  (test bench_c8 (solve " 8 ") 8)
+  (test bench_c9 (solve "2*3+4*5-6") 20)
+  (test bench_c10 (solve "100-(20+30)*2") 0)
+  (test bench_c11 (solve "0*(9-10)-5") -5)
+  (test bench_c12 (solve "(1+1)*(2+2)*(3-5)") -16)
+)

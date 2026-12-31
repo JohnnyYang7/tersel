@@ -1503,7 +1503,11 @@ public:
                     throw ValidationError("Test call must be (fn args...)");
                 tc["call"] = JsonValue(call_node.items[0].text);
                 JsonArray args;
-                for (size_t k = 1; k < call_node.items.size(); ++k) args.push_back(sexpr_to_expr(call_node.items[k]));
+                try {
+                    for (size_t k = 1; k < call_node.items.size(); ++k) args.push_back(sexpr_to_expr(call_node.items[k]));
+                } catch (const ValidationError& err) {
+                    throw ValidationError("test " + item.items[1].text + ": " + err.what() + "; write (test name (fn args...) expected)");
+                }
                 tc["args"] = JsonValue(std::move(args));
                 tc["expect"] = sexpr_to_expr(item.items[3]);
                 tests.push_back(JsonValue(std::move(tc)));

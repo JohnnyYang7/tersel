@@ -34,6 +34,7 @@ class TypeChecker {
     std::map<std::string, StructDef> structs_;
     std::map<std::string, EnumDef> enums_;
     std::string cur_ret_type_;
+    bool in_defer_ = false;  // checking the expression of a defer
     std::set<std::string> local_owned_;
 
     const std::set<std::string> prim_types_ = {
@@ -513,7 +514,10 @@ class TypeChecker {
             return res;
         }
         if (op == "defer_scope") {
-            check_expr(expr.get("defer"), env, allowed_eff, in_loop, ctx + ".defer");
+            const bool outer_defer = in_defer_;
+            in_defer_ = true;
+            check_expr(expr.get("defer"), env, allowed_eff, false, ctx + ".defer");
+            in_defer_ = outer_defer;
             return check_expr(expr.get("body"), env, allowed_eff, in_loop, ctx + ".body");
         }
         if (op == "cast") {
@@ -932,6 +936,7 @@ class TypeChecker {
             throw ValidationError(ctx + ": unknown variant " + en + "::" + vn);
         }
         if (op == "try_unwrap") {
+            if (in_defer_) throw ValidationError(ctx + ": '?' cannot leave the function from a defer");
             std::string t = check_expr(expr.get("arg"), env, allowed_eff, in_loop, ctx + ".arg");
             if (is_compound_of(t, "Opt")) {
                 if (!is_compound_of(cur_ret_type_, "Opt"))

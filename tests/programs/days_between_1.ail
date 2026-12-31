@@ -1,0 +1,44 @@
+(mod solution
+  (fn leap_year ((y i64)) bool
+    (or (and (== (% y 4) 0) (!= (% y 100) 0)) (== (% y 400) 0)))
+
+  (fn days_before_year ((y i64)) i64
+    (do
+      (val p (- y 1))
+      (+ (+ (* p 365) (/ p 4)) (+ (- 0 (/ p 100)) (/ p 400)))))
+
+  (fn days_before_month ((y i64) (m i64)) i64
+    (do
+      (var total 0)
+      (val lens (vec_lit i64 31 28 31 30 31 30 31 31 30 31 30 31))
+      (if (leap_year y) (put lens 1 29) (put lens 1 28))
+      (for i 0 (- m 1)
+        (+= total (at lens i)))
+      total))
+
+  (fn ordinal ((y i64) (m i64) (d i64)) i64
+    (+ (+ (days_before_year y) (days_before_month y m)) d))
+
+  (fn solve ((y1 i64) (m1 i64) (d1 i64) (y2 i64) (m2 i64) (d2 i64)) i64
+    (do
+      (val a (ordinal y1 m1 d1))
+      (val b (ordinal y2 m2 d2))
+      (abs (- a b))))
+
+  (test same_day (solve 2024 1 1 2024 1 1) 0)
+  (test leap_feb (solve 2024 2 28 2024 3 1) 2)
+  (test common_feb (solve 2023 2 28 2023 3 1) 1)
+  (test bench_c0 (solve 2024 1 1 2024 1 1) 0)
+  (test bench_c1 (solve 2024 2 28 2024 3 1) 2)
+  (test bench_c2 (solve 2023 2 28 2023 3 1) 1)
+  (test bench_c3 (solve 2000 2 28 2000 3 1) 2)
+  (test bench_c4 (solve 1900 2 28 1900 3 1) 1)
+  (test bench_c5 (solve 2025 1 1 2024 1 1) 366)
+  (test bench_c6 (solve 2023 1 1 2024 1 1) 365)
+  (test bench_c7 (solve 2020 1 1 2021 1 1) 366)
+  (test bench_c8 (solve 1970 1 1 2026 12 3) 20790)
+  (test bench_c9 (solve 1 1 1 1 12 31) 364)
+  (test bench_c10 (solve 2024 12 31 2025 1 1) 1)
+  (test bench_c11 (solve 1600 1 1 2000 1 1) 146097)
+  (test bench_c12 (solve 2024 7 15 2024 7 1) 14)
+)

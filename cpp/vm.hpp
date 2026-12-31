@@ -542,6 +542,8 @@ class BytecodeVM {
     struct LoopCtx {
         std::vector<size_t> break_jumps;
         std::vector<size_t> continue_jumps;
+        int32_t stack = 0;  // operands on the stack when the loop starts
+        size_t defers = 0;  // defers active outside the loop
     };
 
     struct CompileCtx {
@@ -549,7 +551,7 @@ class BytecodeVM {
         std::string cur_ret_type;
         std::map<std::string, std::pair<uint32_t, std::string>> env;
         std::vector<LoopCtx> loops;
-        std::vector<JsonValue> active_defers;
+        std::vector<std::pair<JsonValue, std::map<std::string, std::pair<uint32_t, std::string>>>> active_defers;  // with their variables
         uint32_t next_slot = 0;
         int32_t cur_stack = 0;
 
@@ -647,6 +649,19 @@ class BytecodeVM {
         else if (t == "f32") ctx.emit(OpCode::WRAP_F);
     }
 
+    // Code that drops the operands above `stack` and runs the defers from the innermost to number `defers`:
+    // for a jump out of a loop or function from the middle of an expression
+    void compile_leave(CompileCtx& ctx, int32_t stack, size_t defers) {
+        while (ctx.cur_stack > stack) ctx.emit(OpCode::POP);
+        for (size_t i = ctx.active_defers.size(); i-- > defers;) {
+            auto defer = ctx.active_defers[i];
+            ctx.env.swap(defer.second);  // swap: callers hold references into ctx.env
+            compile_expr(defer.first, ctx);
+            ctx.emit(OpCode::POP);
+            ctx.env.swap(defer.second);
+        }
+    }
+
     std::string compile_expr(const JsonValue& expr, CompileCtx& ctx) {
         const std::string& op = expr.get("op").as_string();
 
@@ -685,11 +700,11 @@ class BytecodeVM {
             return rt;
         }
         if (op == "defer_scope") {
-            ctx.active_defers.push_back(expr.get("defer"));
+            ctx.active_defers.emplace_back(expr.get("defer"), ctx.env);
             std::string rt = compile_expr(expr.get("body"), ctx);
             uint32_t tmp = ctx.alloc_temp_slot(rt);
             ctx.emit(OpCode::STORE_LOCAL, tmp);
-            JsonValue def_expr = ctx.active_defers.back();
+            JsonValue def_expr = ctx.active_defers.back().first;
             ctx.active_defers.pop_back();
             compile_expr(def_expr, ctx);
             ctx.emit(OpCode::POP);
@@ -915,7 +930,7 @@ class BytecodeVM {
         }
         if (op == "while") {
             uint32_t loop_start = static_cast<uint32_t>(ctx.func.code.size());
-            ctx.loops.push_back(LoopCtx{});
+            ctx.loops.push_back(LoopCtx{{}, {}, ctx.cur_stack, ctx.active_defers.size()});
             compile_expr(expr.get("cond"), ctx);
             size_t jf = ctx.emit(OpCode::JUMP_IF_FALSE, 0);
             compile_expr(expr.get("body"), ctx);
@@ -953,7 +968,7 @@ class BytecodeVM {
             }
 
             uint32_t loop_start = static_cast<uint32_t>(ctx.func.code.size());
-            ctx.loops.push_back(LoopCtx{});
+            ctx.loops.push_back(LoopCtx{{}, {}, ctx.cur_stack, ctx.active_defers.size()});
 
             size_t jf = 0;
             if (!is_forr) {
@@ -1000,12 +1015,18 @@ class BytecodeVM {
             return "Void";
         }
         if (op == "break") {
+            const int32_t saved_stack = ctx.cur_stack;
+            compile_leave(ctx, ctx.loops.back().stack, ctx.loops.back().defers);
             ctx.loops.back().break_jumps.push_back(ctx.emit(OpCode::JUMP, 0));
+            ctx.cur_stack = saved_stack;
             ctx.emit(OpCode::LOAD_CONST, add_const(VMVal::make_void()));
             return "Void";
         }
         if (op == "continue") {
+            const int32_t saved_stack = ctx.cur_stack;
+            compile_leave(ctx, ctx.loops.back().stack, ctx.loops.back().defers);
             ctx.loops.back().continue_jumps.push_back(ctx.emit(OpCode::JUMP, 0));
+            ctx.cur_stack = saved_stack;
             ctx.emit(OpCode::LOAD_CONST, add_const(VMVal::make_void()));
             return "Void";
         }
@@ -1229,13 +1250,12 @@ class BytecodeVM {
             ctx.emit(OpCode::BUILTIN, static_cast<uint32_t>(BuiltinId::SUM_FIELD), 2);
             size_t j_done = ctx.emit(OpCode::JUMP, 0);
             ctx.func.code[j_ok].a = static_cast<uint32_t>(ctx.func.code.size());
-            // Execute active defers in reverse order before early return
-            for (size_t di = ctx.active_defers.size(); di-- > 0;) {
-                compile_expr(ctx.active_defers[di], ctx);
-                ctx.emit(OpCode::POP);
-            }
+            const int32_t saved_stack = ctx.cur_stack;
+            --ctx.cur_stack;  // the value of the other branch is not on the stack here
+            compile_leave(ctx, 0, 0);
             ctx.emit(OpCode::LOAD_LOCAL, tmp);
             ctx.emit(OpCode::RETURN);
+            ctx.cur_stack = saved_stack;
             ctx.func.code[j_done].a = static_cast<uint32_t>(ctx.func.code.size());
             return compound_args(t)[0];
         }
@@ -1739,11 +1759,9 @@ class BytecodeVM {
                 auto& slot = obj_heap_[ov.id];
                 if (slot.rc == 1) {
                     ++cow_inplace_cnt_;
-                    retain(nv);
                     release(slot.val[idx]);
-                    slot.val[idx] = nv;
+                    slot.val[idx] = nv;  // takes over the reference of the operand
                     pop_ret_keep(ov);
-                    release(arg(1)); // no-op for int
                 } else {
                     ++cow_copy_cnt_;
                     std::vector<VMVal> copy = slot.val;

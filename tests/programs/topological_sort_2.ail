@@ -1,0 +1,57 @@
+(mod solution
+  (fn solve ((n i64) (edges (Vec i64))) (Vec i64)
+    (do
+      (var res (vec_lit i64))
+      (guard (> n 0) res)
+      (var m (/ (len edges) 2))
+      (var indeg (vec_new i64 n 0))
+      (var start (vec_new i64 (+ n 1) 0))
+      (for i 0 m
+        (do
+          (var u (at edges (* 2 i)))
+          (var v (at edges (+ (* 2 i) 1)))
+          (put indeg v (+ (at indeg v) 1))
+          (put start (+ u 1) (+ (at start (+ u 1)) 1))))
+      (for i 0 n
+        (put start (+ i 1) (+ (at start (+ i 1)) (at start i))))
+      (var pos (vec_new i64 n 0))
+      (for i 0 n
+        (put pos i (at start i)))
+      (var adj (vec_new i64 (max m 1) 0))
+      (for i 0 m
+        (do
+          (var u (at edges (* 2 i)))
+          (var v (at edges (+ (* 2 i) 1)))
+          (put adj (at pos u) v)
+          (put pos u (+ (at pos u) 1))))
+      (var h (vec_lit i64))
+      (for i 0 n
+        (when (== (at indeg i) 0)
+          (heap_push h i)))
+      (while (> (len h) 0)
+        (do
+          (var u (heap_pop h))
+          (vec_push res u)
+          (for j (at start u) (at start (+ u 1))
+            (do
+              (var v (at adj j))
+              (put indeg v (- (at indeg v) 1))
+              (when (== (at indeg v) 0)
+                (heap_push h v))))))
+      (if (== (len res) n) res (vec_lit i64))))
+
+  (test ex1 (solve 4 (vec_lit i64 0 1 0 2 1 3 2 3)) (vec_lit i64 0 1 2 3))
+  (test bench_c0 (solve 4 (vec_lit i64 0 1 0 2 1 3 2 3)) (vec_lit i64 0 1 2 3))
+  (test bench_c1 (solve 3 (vec_lit i64 0 1 1 2 2 0)) (vec_lit i64))
+  (test bench_c2 (solve 3 (vec_lit i64 2 0)) (vec_lit i64 1 2 0))
+  (test bench_c3 (solve 0 (vec_lit i64)) (vec_lit i64))
+  (test bench_c4 (solve 1 (vec_lit i64)) (vec_lit i64 0))
+  (test bench_c5 (solve 1 (vec_lit i64 0 0)) (vec_lit i64))
+  (test bench_c6 (solve 4 (vec_lit i64)) (vec_lit i64 0 1 2 3))
+  (test bench_c7 (solve 4 (vec_lit i64 3 2 2 1 1 0)) (vec_lit i64 3 2 1 0))
+  (test bench_c8 (solve 5 (vec_lit i64 4 0 4 1 3 1 2 3)) (vec_lit i64 2 3 4 0 1))
+  (test bench_c9 (solve 4 (vec_lit i64 0 1 0 1 1 2)) (vec_lit i64 0 1 2 3))
+  (test bench_c10 (solve 4 (vec_lit i64 0 1 1 2 2 1)) (vec_lit i64))
+  (test bench_c11 (solve 6 (vec_lit i64 5 2 5 0 4 0 4 1 2 3 3 1)) (vec_lit i64 4 5 0 2 3 1))
+  (test bench_c12 (solve -2 (vec_lit i64)) (vec_lit i64))
+)

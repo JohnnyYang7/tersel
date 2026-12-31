@@ -1,0 +1,47 @@
+(mod solution
+  (fn akey ((w str)) str
+    (var cs (vec_new str (len w) ""))
+    (for i 0 (len w)
+      (put cs i (at w i)))
+    (sort cs)
+    (join cs ""))
+
+  (fn solve ((words (Vec str))) (Vec (Vec str))
+    (val n (len words))
+    (var idx (map_new str i64))
+    (var gid (vec_new i64 n 0))
+    (var ng 0)
+    (for i 0 n
+      (val k (akey (at words i)))
+      (match (map_get idx k)
+        ((some g) (put gid i g))
+        (none
+          (map_put idx k ng)
+          (put gid i ng)
+          (+= ng 1))))
+    (var out (vec_lit (Vec str)))
+    (for g 0 ng
+      (var grp (vec_lit str))
+      (for i 0 n
+        (when (== (at gid i) g)
+          (vec_push grp (at words i))))
+      (vec_push out grp))
+    out)
+
+  (test t1 (solve (vec_lit str "eat" "tea" "tan" "ate" "nat" "bat"))
+    (vec_lit (Vec str)
+      (vec_lit str "eat" "tea" "ate")
+      (vec_lit str "tan" "nat")
+      (vec_lit str "bat")))
+  (test t2 (solve (vec_lit str)) (vec_lit (Vec str)))
+  (test t3 (solve (vec_lit str "a" "b" "a"))
+    (vec_lit (Vec str) (vec_lit str "a" "a") (vec_lit str "b")))
+  (test bench_c0 (solve (vec_lit str "eat" "tea" "tan" "ate" "nat" "bat")) (vec_lit (Vec str) (vec_lit str "eat" "tea" "ate") (vec_lit str "tan" "nat") (vec_lit str "bat")))
+  (test bench_c1 (solve (vec_lit str)) (vec_lit (Vec str)))
+  (test bench_c2 (solve (vec_lit str "a" "b" "a")) (vec_lit (Vec str) (vec_lit str "a" "a") (vec_lit str "b")))
+  (test bench_c3 (solve (vec_lit str "abc" "cab" "xyz" "bca" "zyx")) (vec_lit (Vec str) (vec_lit str "abc" "cab" "bca") (vec_lit str "xyz" "zyx")))
+  (test bench_c4 (solve (vec_lit str "one")) (vec_lit (Vec str) (vec_lit str "one")))
+  (test bench_c5 (solve (vec_lit str "aab" "aba" "ab")) (vec_lit (Vec str) (vec_lit str "aab" "aba") (vec_lit str "ab")))
+  (test bench_c6 (solve (vec_lit str "zz" "aa" "zz" "b")) (vec_lit (Vec str) (vec_lit str "zz" "zz") (vec_lit str "aa") (vec_lit str "b")))
+  (test bench_c7 (solve (vec_lit str "" "a" "")) (vec_lit (Vec str) (vec_lit str "" "") (vec_lit str "a")))
+)

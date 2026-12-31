@@ -804,10 +804,105 @@ class CppCodegen {
             const std::string& op = expr.get("op").as_string();
             if (op == "try_unwrap") return true;
             if (op == "break" || op == "continue") return !in_loop;
-            if (op == "while" || op == "for" || op == "forr") in_loop = true;
+            if (op == "for" || op == "forr") {  // the range belongs to the outer loop
+                return has_jump(expr.get("start"), in_loop) || has_jump(expr.get("end"), in_loop) ||
+                       (op == "forr" && has_jump(expr.get("step"), in_loop)) || has_jump(expr.get("body"), true);
+            }
+            if (op == "while") in_loop = true;
         }
         for (const auto& [_, v] : expr.as_object()) if (has_jump(v, in_loop)) return true;
         return false;
+    }
+
+    // Operations that emit_stmt and emit_assign_expr write as C++ statements, so a jump may sit inside them
+    static bool is_structural(const std::string& op) {
+        static const std::set<std::string> ops = {"let", "seq", "if", "when", "while", "for", "forr", "match", "set", "defer_scope",
+                                                  "try_unwrap", "break", "continue", "and", "or", "sort_by"};
+        return ops.count(op) > 0;
+    }
+
+    // Moves the operands that jump, and those evaluated before them, to variables declared in `out`.
+    void lift_operands(std::vector<JsonValue>& operands, std::map<std::string, std::string>& env,
+                       std::ostringstream& out, const std::string& ind) {
+        size_t last = operands.size();
+        while (last > 0 && !has_jump(operands[last - 1])) --last;
+        bool rebinds = false;
+        for (const auto& o : operands) has_effect(o, rebinds);
+        for (size_t i = 0; i < last; ++i) {
+            JsonValue o = lift(operands[i], env, out, ind);
+            if (i + 1 < last && !is_fixed(o, rebinds)) {
+                const std::string name = next_tmp("__ord");
+                out << ind << "auto v_" << cid(name) << " = " << gen_expr(o, env) << ";\n";
+                env[name] = infer_type(o, env);
+                o = var_ref(name);
+            }
+            operands[i] = std::move(o);
+        }
+    }
+
+    static JsonValue var_ref(const std::string& name) {
+        JsonObject v;
+        v["op"] = JsonValue(std::string("var"));
+        v["name"] = JsonValue(name);
+        return JsonValue(std::move(v));
+    }
+
+    // An expression with the value of expr that has no jump; the statements it needs first go to `out`.
+    JsonValue lift(const JsonValue& expr, std::map<std::string, std::string>& env, std::ostringstream& out, const std::string& ind) {
+        if (!has_jump(expr)) return expr;
+        const std::string& op = expr.get("op").as_string();
+        if (is_structural(op)) {
+            const std::string t = infer_type(expr, env);
+            if (t == "Void") {
+                emit_stmt(expr, env, out, ind);
+                JsonObject v;
+                v["op"] = JsonValue(std::string("void_lit"));
+                return JsonValue(std::move(v));
+            }
+            const std::string name = next_tmp("__val");
+            out << ind << cpp_type(t) << " v_" << cid(name) << "{};\n";
+            emit_assign_expr(expr, "v_" + cid(name), env, out, ind);
+            env[name] = t;
+            return var_ref(name);
+        }
+        JsonObject lifted = expr.as_object();
+        const auto* fields = operand_fields(op);
+        const char* list = fields ? nullptr : operand_list(op);
+        std::vector<JsonValue> operands;
+        if (list && expr.has(list)) {
+            operands = expr.get(list).as_array();
+            lift_operands(operands, env, out, ind);
+            lifted[list] = JsonValue(JsonArray(operands.begin(), operands.end()));
+            return JsonValue(std::move(lifted));
+        }
+        std::vector<std::string> names;
+        if (fields) names.assign(fields->begin(), fields->end());
+        else for (const auto& [k, v] : expr.as_object()) if (v.is_object() && v.has("op")) names.push_back(k);
+        for (const auto& n : names) operands.push_back(expr.get(n));
+        lift_operands(operands, env, out, ind);
+        for (size_t i = 0; i < names.size(); ++i) lifted[names[i]] = operands[i];
+        return JsonValue(std::move(lifted));
+    }
+
+    // gen_expr for an expression that may jump
+    std::string gen_lifted(const JsonValue& expr, const std::map<std::string, std::string>& env, std::ostringstream& out, const std::string& ind) {
+        if (!has_jump(expr)) return gen_expr(expr, env);
+        auto nenv = env;
+        const JsonValue e = lift(expr, nenv, out, ind);
+        return gen_expr(e, nenv);
+    }
+
+    // `(? arg)`: leaves the function when arg has no value; returns the C++ expression of the value
+    std::string emit_try(const JsonValue& expr, const std::map<std::string, std::string>& env, std::ostringstream& out, const std::string& ind) {
+        const std::string tname = next_tmp("__try");
+        const std::string arg = gen_lifted(expr.get("arg"), env, out, ind);
+        out << ind << "auto " << tname << " = " << arg << ";\n";
+        if (is_compound_of(infer_type(expr.get("arg"), env), "Opt")) {
+            out << ind << "if (!" << tname << ".has_value()) return std::nullopt;\n";
+            return "*" + tname;
+        }
+        out << ind << "if (!" << tname << ".is_ok) return " << cpp_type(cur_ret_type_) << "::err(" << tname << ".err_val());\n";
+        return tname + ".ok_val()";
     }
 
     // match as statements; the result goes to dst_var unless it is empty
@@ -815,13 +910,18 @@ class CppCodegen {
                     std::ostringstream& out, const std::string& ind) {
         const std::string tt = infer_type(expr.get("target"), env);
         const std::string mtmp = next_tmp("__m"), done = next_tmp("__done"), in2 = ind + "    ", in3 = in2 + "    ";
-        out << ind << "{\n" << in2 << "auto " << mtmp << " = " << gen_expr(expr.get("target"), env) << ";\n";
+        out << ind << "{\n";
+        const std::string target = gen_lifted(expr.get("target"), env, out, in2);
+        out << in2 << "auto " << mtmp << " = " << target << ";\n";
         for (const auto& arm : expr.get("arms").as_array()) {
             std::string cond, binds;
             const auto nenv = match_arm(arm, tt, mtmp, env, cond, binds);
             out << in2 << "if (" << cond << ") {\n";
             if (!binds.empty()) out << in3 << binds << "\n";
-            if (arm.has("guard")) out << in3 << "if (" << gen_expr(arm.get("guard"), nenv) << ") {\n";
+            if (arm.has("guard")) {
+                const std::string guard = gen_lifted(arm.get("guard"), nenv, out, in3);
+                out << in3 << "if (" << guard << ") {\n";
+            }
             if (dst_var.empty()) emit_stmt(arm.get("body"), nenv, out, in3);
             else emit_assign_expr(arm.get("body"), dst_var, nenv, out, in3);
             out << in3 << "goto " << done << ";\n";
@@ -836,6 +936,38 @@ class CppCodegen {
                    std::ostringstream& out, const std::string& ind) {
         const std::string& op = expr.get("op").as_string();
         if (op == "void_lit") return;
+        if (!is_structural(op) && has_jump(expr)) {
+            auto nenv = env;
+            out << ind << "{\n";
+            const JsonValue e = lift(expr, nenv, out, ind + "    ");
+            emit_stmt(e, nenv, out, ind + "    ");
+            out << ind << "}\n";
+            return;
+        }
+        if (op == "try_unwrap" || op == "and" || op == "or") {
+            out << ind << "{\n";
+            const std::string v = gen_lifted(expr, env, out, ind + "    ");
+            out << ind << "    (void)(" << v << ");\n" << ind << "}\n";
+            return;
+        }
+        if (op == "sort_by" && has_jump(expr)) {
+            const std::string vt = infer_type(expr.get("vec"), env);
+            const std::string et = (vt == "IntArr") ? std::string("Int") : compound_args(vt)[0];
+            const std::string v = next_tmp("__v"), ks = next_tmp("__key"), x = next_tmp("__i"), var = "v_" + cid(expr.get("var").as_string());
+            const std::string in2 = ind + "    ", in3 = in2 + "    ";
+            auto nenv = env;
+            nenv[expr.get("var").as_string()] = et;
+            out << ind << "{\n";
+            const std::string vec = gen_lifted(expr.get("vec"), env, out, in2);
+            out << in2 << "auto " << v << " = " << vec << ";\n";
+            out << in2 << "std::vector<" << cpp_type(infer_type(expr.get("key"), nenv)) << "> " << ks << ";\n";
+            out << in2 << "for (size_t " << x << " = 0; " << x << " < " << v << "->size(); ++" << x << ") {\n";
+            out << in3 << cpp_type(et) << " " << var << " = (*" << v << ")[" << x << "];\n";
+            const std::string key = gen_lifted(expr.get("key"), nenv, out, in3);
+            out << in3 << ks << ".push_back(" << key << ");\n" << in2 << "}\n";
+            out << in2 << "ail_sort_by_keys(" << v << ", " << ks << ");\n" << ind << "}\n";
+            return;
+        }
         if (op == "break") { out << ind << "break;\n"; return; }
         if (op == "continue") { out << ind << "continue;\n"; return; }
         if (op == "defer_scope") {
@@ -874,13 +1006,15 @@ class CppCodegen {
             return;
         }
         if (op == "when") {
-            out << ind << "if (" << gen_expr(expr.get("cond"), env) << ") {\n";
+            const std::string cond = gen_lifted(expr.get("cond"), env, out, ind);
+            out << ind << "if (" << cond << ") {\n";
             emit_stmt(expr.get("body"), env, out, ind + "    ");
             out << ind << "}\n";
             return;
         }
         if (op == "if") {
-            out << ind << "if (" << gen_expr(expr.get("cond"), env) << ") {\n";
+            const std::string cond = gen_lifted(expr.get("cond"), env, out, ind);
+            out << ind << "if (" << cond << ") {\n";
             emit_stmt(expr.get("then"), env, out, ind + "    ");
             out << ind << "} else {\n";
             emit_stmt(expr.get("else"), env, out, ind + "    ");
@@ -889,7 +1023,13 @@ class CppCodegen {
         }
         if (op == "match") { emit_match(expr, "", env, out, ind); return; }
         if (op == "while") {
-            out << ind << "while (" << gen_expr(expr.get("cond"), env) << ") {\n";
+            if (has_jump(expr.get("cond"))) {
+                out << ind << "while (true) {\n";
+                const std::string cond = gen_lifted(expr.get("cond"), env, out, ind + "    ");
+                out << ind << "    if (!(" << cond << ")) break;\n";
+            } else {
+                out << ind << "while (" << gen_expr(expr.get("cond"), env) << ") {\n";
+            }
             emit_stmt(expr.get("body"), env, out, ind + "    ");
             out << ind << "}\n";
             return;
@@ -898,9 +1038,13 @@ class CppCodegen {
             const std::string& vname = expr.get("var").as_string();
             std::string end_var = next_tmp("__end");
             auto nenv = env;
+            std::vector<JsonValue> range = {expr.get("start"), expr.get("end")};
+            if (op == "forr") range.push_back(expr.get("step"));
+            lift_operands(range, nenv, out, ind);
+            const auto renv = nenv;
             nenv[vname] = "Int";
-            out << ind << "for (int64_t v_" << cid(vname) << " = " << gen_expr(expr.get("start"), env)
-                << ", " << end_var << " = " << gen_expr(expr.get("end"), env)
+            out << ind << "for (int64_t v_" << cid(vname) << " = " << gen_expr(range[0], renv)
+                << ", " << end_var << " = " << gen_expr(range[1], renv)
                 << "; v_" << cid(vname) << " < " << end_var << "; ++v_" << cid(vname) << ") {\n";
             emit_stmt(expr.get("body"), nenv, out, ind + "    ");
             out << ind << "}\n";
@@ -911,10 +1055,14 @@ class CppCodegen {
             std::string end_var = next_tmp("__end");
             std::string step_var = next_tmp("__step");
             auto nenv = env;
+            std::vector<JsonValue> range = {expr.get("start"), expr.get("end")};
+            if (op == "forr") range.push_back(expr.get("step"));
+            lift_operands(range, nenv, out, ind);
+            const auto renv = nenv;
             nenv[vname] = "Int";
-            out << ind << "for (int64_t v_" << cid(vname) << " = " << gen_expr(expr.get("start"), env)
-                << ", " << end_var << " = " << gen_expr(expr.get("end"), env)
-                << ", " << step_var << " = " << gen_expr(expr.get("step"), env)
+            out << ind << "for (int64_t v_" << cid(vname) << " = " << gen_expr(range[0], renv)
+                << ", " << end_var << " = " << gen_expr(range[1], renv)
+                << ", " << step_var << " = " << gen_expr(range[2], renv)
                 << "; (" << step_var << " >= 0 ? v_" << cid(vname) << " <= " << end_var
                 << " : v_" << cid(vname) << " >= " << end_var << "); v_" << cid(vname) << " += " << step_var << ") {\n";
             emit_stmt(expr.get("body"), nenv, out, ind + "    ");
@@ -933,16 +1081,8 @@ class CppCodegen {
             nenv[name] = vt;
             out << ind << "{\n";
             if (val_expr.is_object() && val_expr.get("op").as_string() == "try_unwrap") {
-                std::string tname = next_tmp("__try");
-                std::string inner_t = infer_type(val_expr.get("arg"), env);
-                out << ind << "    auto " << tname << " = " << gen_expr(val_expr.get("arg"), env) << ";\n";
-                if (is_compound_of(inner_t, "Opt")) {
-                    out << ind << "    if (!" << tname << ".has_value()) return std::nullopt;\n";
-                    out << ind << "    " << cpp_type(vt) << " v_" << cid(name) << " = *" << tname << ";\n";
-                } else {
-                    out << ind << "    if (!" << tname << ".is_ok) return " << cpp_type(cur_ret_type_) << "::err(" << tname << ".err_val());\n";
-                    out << ind << "    " << cpp_type(vt) << " v_" << cid(name) << " = " << tname << ".ok_val();\n";
-                }
+                const std::string v = emit_try(val_expr, env, out, ind + "    ");
+                out << ind << "    " << cpp_type(vt) << " v_" << cid(name) << " = " << v << ";\n";
             } else {
                 std::string ltmp = next_tmp("__lv");
                 if (has_jump(val_expr)) {
@@ -982,16 +1122,8 @@ class CppCodegen {
             nenv[name] = vt;
             out << ind << "{\n";
             if (val_expr.is_object() && val_expr.get("op").as_string() == "try_unwrap") {
-                std::string tname = next_tmp("__try");
-                std::string inner_t = infer_type(val_expr.get("arg"), env);
-                out << ind << "    auto " << tname << " = " << gen_expr(val_expr.get("arg"), env) << ";\n";
-                if (is_compound_of(inner_t, "Opt")) {
-                    out << ind << "    if (!" << tname << ".has_value()) return std::nullopt;\n";
-                    out << ind << "    " << cpp_type(vt) << " v_" << cid(name) << " = *" << tname << ";\n";
-                } else {
-                    out << ind << "    if (!" << tname << ".is_ok) return " << cpp_type(cur_ret_type_) << "::err(" << tname << ".err_val());\n";
-                    out << ind << "    " << cpp_type(vt) << " v_" << cid(name) << " = " << tname << ".ok_val();\n";
-                }
+                const std::string v = emit_try(val_expr, env, out, ind + "    ");
+                out << ind << "    " << cpp_type(vt) << " v_" << cid(name) << " = " << v << ";\n";
             } else {
                 std::string ltmp = next_tmp("__lv");
                 if (has_jump(val_expr)) {
@@ -1013,7 +1145,8 @@ class CppCodegen {
             return;
         }
         if (op == "if") {
-            out << ind << "if (" << gen_expr(expr.get("cond"), env) << ") {\n";
+            const std::string cond = gen_lifted(expr.get("cond"), env, out, ind);
+            out << ind << "if (" << cond << ") {\n";
             emit_assign_expr(expr.get("then"), dst_var, env, out, ind + "    ");
             out << ind << "} else {\n";
             emit_assign_expr(expr.get("else"), dst_var, env, out, ind + "    ");
@@ -1023,19 +1156,19 @@ class CppCodegen {
         if (op == "match") { emit_match(expr, dst_var, env, out, ind); return; }
         if (infer_type(expr, env) == "Void") { emit_stmt(expr, env, out, ind); return; }
         if (op == "try_unwrap") {
-            std::string tname = next_tmp("__try");
-            std::string inner_t = infer_type(expr.get("arg"), env);
-            out << ind << "auto " << tname << " = " << gen_expr(expr.get("arg"), env) << ";\n";
-            if (is_compound_of(inner_t, "Opt")) {
-                out << ind << "if (!" << tname << ".has_value()) return std::nullopt;\n";
-                out << ind << dst_var << " = *" << tname << ";\n";
-            } else {
-                out << ind << "if (!" << tname << ".is_ok) return " << cpp_type(cur_ret_type_) << "::err(" << tname << ".err_val());\n";
-                out << ind << dst_var << " = " << tname << ".ok_val();\n";
-            }
+            const std::string v = emit_try(expr, env, out, ind);
+            out << ind << dst_var << " = " << v << ";\n";
             return;
         }
-        out << ind << dst_var << " = " << gen_expr(expr, env) << ";\n";
+        if ((op == "and" || op == "or") && has_jump(expr)) {
+            emit_assign_expr(expr.get("left"), dst_var, env, out, ind);
+            out << ind << "if (" << (op == "and" ? "" : "!") << dst_var << ") {\n";
+            emit_assign_expr(expr.get("right"), dst_var, env, out, ind + "    ");
+            out << ind << "}\n";
+            return;
+        }
+        const std::string value = gen_lifted(expr, env, out, ind);
+        out << ind << dst_var << " = " << value << ";\n";
     }
 
     void emit_type_decls(std::ostringstream& out) const {

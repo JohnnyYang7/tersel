@@ -1,0 +1,19 @@
+; v0.8.4: `with` on a struct that nothing else refers to released a local variable, and kept a string too long
+(mod test_v084_with
+  (struct P (x i64) (name str))
+  (fn f ((v (Vec i64))) i64
+    (. (with (make P 1 "a") x (+ 5 (len v))) x))
+  (fn h ((n i64)) str (. (with (make P n "a") name (cat "n" (int_to_str n))) name))
+  (fn g ((n i64)) str
+    (var p (make P 0 "start"))
+    (for i 0 n (= p (with p name (cat (. p name) (int_to_str i)))))
+    (. p name))
+  (fn main () i64
+    (val v (vec_lit i64 1 2 3))
+    (val w (vec_lit i64 7 8))
+    (+ (f v) (f v) (f w) (len (g 5)) (len (h 4)) (len v)))
+  (test t1 (f (vec_lit i64 1 2)) 7)
+  (test t2 (g 3) "start012")
+  (test t3 (main) 38)
+  (test t4 (h 12) "n12")
+  (entry main))

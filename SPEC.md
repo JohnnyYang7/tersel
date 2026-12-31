@@ -1,6 +1,6 @@
 # Tersel Language Specification
 
-Target: v0.8.3
+Target: v0.8.4
 
 English | [日本語](Document/jp/SPEC_jp.md)
 
@@ -200,7 +200,7 @@ tersel patch <file> <fn> <patch>
 ### Struct, Enum, Opt, Res, Match, Tuple, Pipelines
 - **Struct**: `(struct S (x i64) (y i64))` -> `(make S 1 2)`, `(. s x)`, `(with s x 10)`
 - **Enum & Match** (exhaustive): `(match opt ((some v) v) (none 0))`, `(match cmd ((Cmd::Add x) x) ((Cmd::Reset) 0))`
-- **Result & `?`**: `(ok v)`, `(err e)`, `(? res_expr)` (propagates `err` in `(Res T E)` functions)
+- **Result & `?`**: `(ok v)`, `(err e)`, `(? res_expr)` (propagates `err` in `(Res T E)` functions; the same for `none` with `Opt`). It may stand at any place in an expression, as in `(some (+ (? a) (? b)))`, but not inside a `defer`
 - **Tuple / `divmod`**: `(divmod a b) -> (Tuple i64 i64)` with `(tup_get dm 0)` (quotient) and `(tup_get dm 1)` (remainder)
 - **Stream Fusion (`|>`)**: `(|> xs (filter (lam (x) (> x 0))) (map (lam (x) (* x 2))) (sum))` — terminals: `sum`, `count`, `fold`, `any`, `all`, `(collect T)` (a new `(Vec T)`), `each`.
 

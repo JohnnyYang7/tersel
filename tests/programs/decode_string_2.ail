@@ -1,0 +1,37 @@
+(mod solution
+  (fn parse_seq ((s str) (i i64)) (Tuple str i64)
+    (var sb (sbuf))
+    (var p i)
+    (while (and (< p (len s)) (!= (at s p) "]"))
+      (if (str_contains "0123456789" (at s p))
+        (do
+          (var q p)
+          (while (str_contains "0123456789" (at s q))
+            (+= q 1))
+          (val k (match (parse_int (slice s p q)) ((some v) v) (none 0)))
+          (val r (parse_seq s (+ q 1)))
+          (for j 0 k
+            (sb_push sb (tup_get r 0)))
+          (= p (+ (tup_get r 1) 1)))
+        (do
+          (sb_push sb (at s p))
+          (+= p 1))))
+    (tup (sb_str sb) p))
+
+  (fn solve ((s str)) str
+    (tup_get (parse_seq s 0) 0))
+
+  (test t1 (solve "3[a2[c]]") "accaccacc")
+  (test t2 (solve "abc") "abc")
+  (test t3 (solve "2[ab]x") "ababx")
+  (test bench_c0 (solve "3[a2[c]]") "accaccacc")
+  (test bench_c1 (solve "abc") "abc")
+  (test bench_c2 (solve "2[ab]x") "ababx")
+  (test bench_c3 (solve "") "")
+  (test bench_c4 (solve "12[z]") "zzzzzzzzzzzz")
+  (test bench_c5 (solve "0[abc]d") "d")
+  (test bench_c6 (solve "2[a3[b]]4[c]") "abbbabbbcccc")
+  (test bench_c7 (solve "x2[y2[z2[w]]]") "xyzwwzwwyzwwzww")
+  (test bench_c8 (solve "1[]") "")
+  (test bench_c9 (solve "10[ab]") "abababababababababab")
+)

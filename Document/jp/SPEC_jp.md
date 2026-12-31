@@ -1,6 +1,6 @@
 # Tersel 言語仕様書
 
-対象: v0.8.3
+対象: v0.8.4
 
 [English](../../SPEC.md) | 日本語
 
@@ -200,7 +200,7 @@ tersel patch <file> <fn> <patch>
 ### 構造体・列挙型・`Opt`/`Res`・`match`・タプル・パイプライン
 - **Struct**: `(struct S (x i64) (y i64))` -> `(make S 1 2)`, `(. s x)`, `(with s x 10)`
 - **Enum & Match**（網羅性検査あり）: `(match opt ((some v) v) (none 0))`, `(match cmd ((Cmd::Add x) x) ((Cmd::Reset) 0))`
-- **Result と `?`**: `(ok v)`, `(err e)`, `(? res_expr)`（`(Res T E)` 関数内で `err` を早期伝播）
+- **Result と `?`**: `(ok v)`, `(err e)`, `(? res_expr)`（`(Res T E)` 関数内で `err` を早期伝播。`Opt` の `none` も同じ）。`(some (+ (? a) (? b)))` のように式のどこにでも書けるが、`defer` の中には書けない
 - **Tuple / `divmod`**: `(divmod a b) -> (Tuple i64 i64)`、`tup_get dm 0`（商）と `tup_get dm 1`（余り）
 - **ストリーム融合（`|>`）**: `(|> xs (filter (lam (x) (> x 0))) (map (lam (x) (* x 2))) (sum))` — 終端：`sum`, `count`, `fold`, `any`, `all`, `(collect T)`（新しい `(Vec T)`）, `each`。
 

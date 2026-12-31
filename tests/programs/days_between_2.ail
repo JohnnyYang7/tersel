@@ -1,0 +1,36 @@
+(mod solution
+  (fn leap ((y i64)) bool
+    (or (and (== (% y 4) 0) (!= (% y 100) 0)) (== (% y 400) 0)))
+  (fn mdays ((y i64) (m i64)) i64
+    (cond
+      ((== m 2) (if (leap y) 29 28))
+      ((or (== m 4) (== m 6) (== m 9) (== m 11)) 30)
+      (_ 31)))
+  (fn dn ((y i64) (m i64) (d i64)) i64
+    (val p (- y 1))
+    (var t (* 365 p))
+    (+= t (/ p 4))
+    (-= t (/ p 100))
+    (+= t (/ p 400))
+    (for i 1 m
+      (+= t (mdays y i)))
+    (+= t d)
+    t)
+  (fn solve ((y1 i64) (m1 i64) (d1 i64) (y2 i64) (m2 i64) (d2 i64)) i64
+    (abs (- (dn y1 m1 d1) (dn y2 m2 d2))))
+  (test t1 (solve 2024 2 28 2024 3 1) 2)
+  (test t2 (solve 2023 2 28 2023 3 1) 1)
+  (test bench_c0 (solve 2024 1 1 2024 1 1) 0)
+  (test bench_c1 (solve 2024 2 28 2024 3 1) 2)
+  (test bench_c2 (solve 2023 2 28 2023 3 1) 1)
+  (test bench_c3 (solve 2000 2 28 2000 3 1) 2)
+  (test bench_c4 (solve 1900 2 28 1900 3 1) 1)
+  (test bench_c5 (solve 2025 1 1 2024 1 1) 366)
+  (test bench_c6 (solve 2023 1 1 2024 1 1) 365)
+  (test bench_c7 (solve 2020 1 1 2021 1 1) 366)
+  (test bench_c8 (solve 1970 1 1 2026 12 3) 20790)
+  (test bench_c9 (solve 1 1 1 1 12 31) 364)
+  (test bench_c10 (solve 2024 12 31 2025 1 1) 1)
+  (test bench_c11 (solve 1600 1 1 2000 1 1) 146097)
+  (test bench_c12 (solve 2024 7 15 2024 7 1) 14)
+)

@@ -1,0 +1,40 @@
+(mod solution
+  (fn partner ((c str)) str
+    (if (== c ")") "("
+      (if (== c "]") "["
+        (if (== c "}") "{" ""))))
+  (fn solve ((s str)) i64
+    (var st (vec_lit i64))
+    (var ans -1)
+    (var done false)
+    (var tmp 0)
+    (for i 0 (len s)
+      (when (not done)
+        (val c (at s i))
+        (cond
+          ((str_contains "([{" c) (vec_push st i))
+          ((str_contains ")]}" c)
+            (cond
+              ((== (len st) 0) (= ans i) (= done true))
+              ((== (at s (at st (- (len st) 1))) (partner c))
+                (= tmp (vec_pop st)))
+              (_ (= ans i) (= done true)))))))
+    (when (and (not done) (> (len st) 0))
+      (= ans (at st (- (len st) 1))))
+    ans)
+  (test t1 (solve "a(b[c]{d})") -1)
+  (test t2 (solve "(]") 1)
+  (test t3 (solve "(()") 0)
+  (test bench_c0 (solve "a(b[c]{d})") -1)
+  (test bench_c1 (solve "(]") 1)
+  (test bench_c2 (solve "(()") 0)
+  (test bench_c3 (solve "") -1)
+  (test bench_c4 (solve "no brackets") -1)
+  (test bench_c5 (solve ")") 0)
+  (test bench_c6 (solve "([)]") 2)
+  (test bench_c7 (solve "{[(") 2)
+  (test bench_c8 (solve "()()}") 4)
+  (test bench_c9 (solve "(a)(b") 3)
+  (test bench_c10 (solve "[{}](") 4)
+  (test bench_c11 (solve "((x))](") 5)
+)

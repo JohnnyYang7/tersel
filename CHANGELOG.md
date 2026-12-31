@@ -7,6 +7,26 @@ Versions before 1.0 may change the language between minor versions. Full details
 
 Prebuilt binaries are attached to [GitHub Releases](https://github.com/JohnnyYang7/tersel/releases) from v0.7.3 on.
 
+## [0.8.4] - 2026-12-31
+
+`?`, `break` and `continue` work at every place in an expression, in the VM and in AOT. Upgrading is recommended: the VM bug in `with` can give wrong results in correct programs.
+
+repairbench on 16 new tasks (3 trials, n=48 per cell, `tersel guide` as the prompt): all 96 first replies in Tersel were correct (Haiku 48, Sonnet 48), and every program gave the same results in the VM and AOT. Python is still much shorter for the models to write: total output was 2285 ± 209 tokens against 485 ± 50 (Haiku) and 862 ± 84 against 280 ± 26 (Sonnet). Most of the gap is thinking.
+
+### Added
+- AOT: `?`, `break` and `continue` anywhere in an expression, as in `(some (+ (? a) (? b)))`. The build failed before.
+- `tools/jump_fuzz.py`: puts `?`, `break` and `continue` at every place in an expression and compares the VM with AOT, side effects and memory included.
+- `tools/aot_check.sh` and `tests/programs`: 48 programs written by models, run in the VM and as native binaries. Part of CI and of the release check.
+
+### Changed
+- `check` rejects a `defer` that would leave its block with `?`, `break` or `continue`.
+- An error in the call of a `test` names the test and shows the form to write.
+
+### Fixed
+- VM: `with` on a struct that nothing else refers to released a local variable once too often. A container could become empty or change while in use.
+- VM: `break` and `continue` skipped the `defer`s of the blocks they left; AOT ran them. A `defer` that ran because of `?` could see a later variable of the same name.
+- VM: leaving a function or loop from the middle of an expression left operands on the stack, which leaked memory.
+
 ## [0.8.3] - 2026-12-31
 
 A short guide for models replaces the specification in the prompt, and code that models naturally write is accepted. Fixes crashes and differences between the VM and AOT, found by a new type and value fuzzer.
@@ -177,6 +197,7 @@ First public release.
 - Bytecode VM with a 16-byte `VMVal` and deterministic reference counting (`leaked=0`), and a C++17 AOT compiler (`tersel build`).
 - `StrBuf` / `fmt`, `tersel fmt`.
 
+[0.8.4]: https://github.com/JohnnyYang7/tersel/compare/v0.8.3...v0.8.4
 [0.8.3]: https://github.com/JohnnyYang7/tersel/compare/v0.8.2...v0.8.3
 [0.8.2]: https://github.com/JohnnyYang7/tersel/compare/v0.8.1...v0.8.2
 [0.8.1]: https://github.com/JohnnyYang7/tersel/compare/v0.8.0...v0.8.1

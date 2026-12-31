@@ -7,6 +7,26 @@ Tersel の主な変更をここに記録します。形式は [Keep a Changelog]
 
 v0.7.3 からは、ビルド済みのバイナリを [GitHub Releases](https://github.com/JohnnyYang7/tersel/releases) に添付しています。
 
+## [0.8.4] - 2026-12-31
+
+`?`・`break`・`continue` が、VM でも AOT でも式のどこにでも書けるようになった。更新を勧める: VM の `with` の不具合は、正しいプログラムの答えを変えることがある。
+
+新しい課題 16 題での repairbench（3 回、各条件 n=48、プロンプトは `tersel guide`）: Tersel の最初の返答は 96 本すべて正解（Haiku 48、Sonnet 48）で、どのプログラムも VM と AOT の結果が一致した。モデルが書く量は、まだ Python のほうがずっと少ない。総出力は Haiku が 2285 ± 209 対 485 ± 50、Sonnet が 862 ± 84 対 280 ± 26 トークン。差の多くは思考である。
+
+### 追加
+- AOT: `(some (+ (? a) (? b)))` のように、`?`・`break`・`continue` を式のどこにでも書ける。以前はビルドに失敗した。
+- `tools/jump_fuzz.py`: `?`・`break`・`continue` を式のあらゆる位置に置き、副作用とメモリも含めて VM と AOT を比べる。
+- `tools/aot_check.sh` と `tests/programs`: モデルが書いた 48 本を、VM とネイティブ版の両方で動かす。CI と公開前の検査に入れた。
+
+### 変更
+- `?`・`break`・`continue` でブロックの外へ抜ける `defer` を `check` でエラーにした。
+- `test` の呼び出しの誤りを、テストの名前と正しい書き方を付けて示すようにした。
+
+### 修正
+- VM: ほかから参照されていない構造体への `with` が、ローカル変数を 1 回余分に解放していた。使用中のコンテナが空になったり、中身が変わったりすることがあった。
+- VM: `break` と `continue` が、抜けるブロックの `defer` を実行していなかった（AOT は実行していた）。`?` で実行される `defer` が、あとから作った同じ名前の変数を見ることがあった。
+- VM: 式の途中で関数やループから抜けると、計算途中の値がスタックに残り、メモリが漏れていた。
+
 ## [0.8.3] - 2026-12-31
 
 モデルに仕様書の代わりに渡す短い手引きを用意し、モデルが自然に書くコードを受け付けるようにした。新しい型と値の自動テストで見つけた、VM の異常終了と、VM と AOT の不一致を直した。
@@ -177,6 +197,7 @@ repairbench（LLM によるコード生成と修正の往復、Python と Tersel
 - 16 バイトの `VMVal` と決定論的な参照カウント（`leaked=0`）のバイトコード VM と、C++17 の AOT コンパイラ（`tersel build`）。
 - `StrBuf` / `fmt`、`tersel fmt`。
 
+[0.8.4]: https://github.com/JohnnyYang7/tersel/compare/v0.8.3...v0.8.4
 [0.8.3]: https://github.com/JohnnyYang7/tersel/compare/v0.8.2...v0.8.3
 [0.8.2]: https://github.com/JohnnyYang7/tersel/compare/v0.8.1...v0.8.2
 [0.8.1]: https://github.com/JohnnyYang7/tersel/compare/v0.8.0...v0.8.1

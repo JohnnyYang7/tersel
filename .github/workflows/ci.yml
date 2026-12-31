@@ -58,6 +58,8 @@ jobs:
           ./tersel run examples/test_v083_nested_own.ail
           ./tersel run examples/test_v083_lam_body.ail
           ./tersel run examples/test_v083_vm_aot.ail
+          ./tersel run examples/test_v084_jumps.ail
+          ./tersel run examples/test_v084_with.ail
       - name: Verify fmt round-trip (v0.7.3)
         # fmt output must pass check, be idempotent, and keep test/run output identical
         run: bash tools/fmt_roundtrip.sh ./tersel
@@ -89,12 +91,20 @@ jobs:
           reject test_v083_void_reject.ail "a void expression cannot be part of a value"
           reject test_v083_slice_reject.ail "slice_of unsupported for Bytes"
           reject test_v083_entry_reject.ail "takes parameters"
+          reject test_v084_defer_reject.ail "cannot leave the function from a defer"
           reject test_v083_nested_reject.ail "'vec_push' on non-local container requires 'mut' effect"
           reject test_v081_alias_reject.ail "'vec_push' on non-local container requires 'mut' effect"
           reject test_v081_param_result_reject.ail "'vec_push' on non-local container requires 'mut' effect"
           reject test_v081_fix_reject.ail "[HINT] \`tersel fix"
       - name: Fuzz built-ins with argument types and values (v0.8.3)
         run: python3 tools/type_fuzz.py --quick --bin ./tersel
+
+      - name: Fuzz `?`, break and continue at every place in an expression
+        run: python3 tools/jump_fuzz.py --quick --bin ./tersel
+
+      - name: Programs written by models, VM against AOT
+        run: bash tools/aot_check.sh ./tersel 4
+
       - name: Verify tersel guide is GUIDE.md (v0.8.3)
         run: ./tersel guide | diff - <(tr -d '\r' < GUIDE.md)
       - name: Verify tersel fix (v0.8.1)
@@ -134,7 +144,7 @@ jobs:
           ./test_v072_bin
           ./tersel build examples/test_v073_variadic.ail test_v073_bin
           ./test_v073_bin
-          for m in test_v08_containers test_v08_shadow test_v081_bodies test_v082_use test_v082_vm_aot test_v083_str_at test_v083_nested_own test_v083_lam_body test_v083_vm_aot; do
+          for m in test_v08_containers test_v08_shadow test_v081_bodies test_v082_use test_v082_vm_aot test_v083_str_at test_v083_nested_own test_v083_lam_body test_v083_vm_aot test_v084_jumps test_v084_with; do
             ./tersel build "examples/$m.ail" "${m}_bin"
             "./${m}_bin"
           done

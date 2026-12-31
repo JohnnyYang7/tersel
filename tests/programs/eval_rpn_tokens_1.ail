@@ -1,0 +1,64 @@
+(mod solution
+  (fn digit_of ((c str)) i64
+    (do
+      (var r (- 0 1))
+      (for j 0 10
+        (when (== (slice "0123456789" j (+ j 1)) c)
+          (= r j)))
+      r))
+
+  (fn parse_int ((s str)) i64
+    (do
+      (var neg (== (slice s 0 1) "-"))
+      (var start (if neg 1 0))
+      (var n 0)
+      (for i start (len s)
+        (= n (+ (* n 10) (digit_of (slice s i (+ i 1))))))
+      (if neg (- 0 n) n)))
+
+  (fn solve ((tokens (Vec str))) i64
+    (do
+      (var n (len tokens))
+      (if (== n 0)
+        0
+        (do
+          (var st (vec n 0))
+          (var top 0)
+          (for i 0 n
+            (do
+              (var t (at tokens i))
+              (cond
+                ((or (or (== t "+") (== t "-")) (or (== t "*") (== t "/")))
+                  (do
+                    (var b (at st (- top 1)))
+                    (var a (at st (- top 2)))
+                    (var r (cond
+                             ((== t "+") (+ a b))
+                             ((== t "-") (- a b))
+                             ((== t "*") (* a b))
+                             (_ (/ a b))))
+                    (put st (- top 2) r)
+                    (= top (- top 1))))
+                (_
+                  (do
+                    (put st top (parse_int t))
+                    (= top (+ top 1)))))))
+          (at st 0)))))
+
+  (test rpn_example1 (solve (vec_lit str "2" "1" "+" "3" "*")) 9)
+  (test rpn_example2 (solve (vec_lit str "4" "13" "5" "/" "+")) 6)
+  (test rpn_empty (solve (vec_lit str)) 0)
+  (test bench_c0 (solve (vec_lit str "2" "1" "+" "3" "*")) 9)
+  (test bench_c1 (solve (vec_lit str "4" "13" "5" "/" "+")) 6)
+  (test bench_c2 (solve (vec_lit str)) 0)
+  (test bench_c3 (solve (vec_lit str "42")) 42)
+  (test bench_c4 (solve (vec_lit str "-7")) -7)
+  (test bench_c5 (solve (vec_lit str "0")) 0)
+  (test bench_c6 (solve (vec_lit str "-7" "2" "/")) -3)
+  (test bench_c7 (solve (vec_lit str "7" "-2" "/")) -3)
+  (test bench_c8 (solve (vec_lit str "-7" "-2" "/")) 3)
+  (test bench_c9 (solve (vec_lit str "10" "6" "9" "3" "+" "-11" "*" "/" "*" "17" "+" "5" "+")) 22)
+  (test bench_c10 (solve (vec_lit str "5" "1" "2" "+" "4" "*" "+" "3" "-")) 14)
+  (test bench_c11 (solve (vec_lit str "100" "25" "-" "3" "/")) 25)
+  (test bench_c12 (solve (vec_lit str "-10" "-20" "+" "-3" "*")) 90)
+)

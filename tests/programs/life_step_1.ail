@@ -1,0 +1,27 @@
+(mod solution
+  (fn solve ((cells (Vec i64)) (w i64)) (Vec i64)
+    (val n (len cells))
+    (val h (/ n w))
+    (val out (vec_new i64 n 0))
+    (for r 0 h
+      (for c 0 w
+        (var cnt 0)
+        (for dr -1 2
+          (for dc -1 2
+            (when (and (or (!= dr 0) (!= dc 0)) (>= (+ r dr) 0) (< (+ r dr) h) (>= (+ c dc) 0) (< (+ c dc) w))
+              (+= cnt (at cells (+ (* (+ r dr) w) (+ c dc)))))))
+        (val me (at cells (+ (* r w) c)))
+        (put out (+ (* r w) c) (if (or (== cnt 3) (and (== me 1) (== cnt 2))) 1 0))))
+    out)
+  (test bench_c0 (solve (vec_lit i64 0 1 0 0 1 0 0 1 0) 3) (vec_lit i64 0 0 0 1 1 1 0 0 0))
+  (test bench_c1 (solve (vec_lit i64 1 1 1 1) 2) (vec_lit i64 1 1 1 1))
+  (test bench_c2 (solve (vec_lit i64) 3) (vec_lit i64))
+  (test bench_c3 (solve (vec_lit i64 1) 1) (vec_lit i64 0))
+  (test bench_c4 (solve (vec_lit i64 1 1 1) 3) (vec_lit i64 0 1 0))
+  (test bench_c5 (solve (vec_lit i64 1 1 1) 1) (vec_lit i64 0 1 0))
+  (test bench_c6 (solve (vec_lit i64 1 1 0 1 0 0 0 0 0) 3) (vec_lit i64 1 1 0 1 1 0 0 0 0))
+  (test bench_c7 (solve (vec_lit i64 1 1 1 1 1 1 1 1 1) 3) (vec_lit i64 1 0 1 0 0 0 1 0 1))
+  (test bench_c8 (solve (vec_lit i64 0 0 1 0 1 0 1 0 0 1 1 0) 4) (vec_lit i64 0 1 0 0 0 0 1 1 0 1 1 0))
+  (test bench_c9 (solve (vec_lit i64 0 0 0 0 0 1 1 0 0 1 1 0 0 0 0 0) 4) (vec_lit i64 0 0 0 0 0 1 1 0 0 1 1 0 0 0 0 0))
+  (test bench_c10 (solve (vec_lit i64 1 0 1 0 1 0) 6) (vec_lit i64 0 0 0 0 0 0))
+)

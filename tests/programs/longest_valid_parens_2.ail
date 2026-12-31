@@ -1,0 +1,27 @@
+(mod solution
+  (fn solve ((s str)) i64
+    (var stack (vec_lit i64 -1))
+    (var best 0)
+    (for i 0 (len s)
+      (cond
+        ((== (at s i) "(") (vec_push stack i))
+        (_
+          (vec_pop stack)
+          (if (== (len stack) 0)
+            (vec_push stack i)
+            (= best (max best (- i (at stack (- (len stack) 1))))))))) 
+    best)
+  (test bench_c0 (solve "(()") 2)
+  (test bench_c1 (solve ")()())") 4)
+  (test bench_c2 (solve "") 0)
+  (test bench_c3 (solve "(") 0)
+  (test bench_c4 (solve ")") 0)
+  (test bench_c5 (solve "()") 2)
+  (test bench_c6 (solve "()(())") 6)
+  (test bench_c7 (solve "(()(((()") 2)
+  (test bench_c8 (solve ")))(((") 0)
+  (test bench_c9 (solve "((()))())") 8)
+  (test bench_c10 (solve "()(()()") 4)
+  (test bench_c11 (solve "(()()(()))") 10)
+  (test bench_c12 (solve ")(()(()())(") 8)
+)

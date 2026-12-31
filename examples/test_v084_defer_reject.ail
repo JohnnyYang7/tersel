@@ -1,0 +1,3 @@
+; v0.8.4: a defer runs while its block ends, so it cannot itself leave the function
+(mod test_v084_defer_reject
+  (fn f ((s str)) (Opt i64) (var n 0) (defer (= n (? (parse_int s)))) (some n)))
