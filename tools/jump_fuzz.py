@@ -505,12 +505,14 @@ def wrap_fn(c: Case, fn_name: str) -> str:
         return (
             f"  (fn {fn_name} ((log (Vec i64))) (Opt i64) !(mut)\n"
             f"{defer_stmt}"
+            f"    (forr __z 1 1 1 (vec_push log 70))\n"  # a loop before the jump (v0.8.4 miscounted after forr)
             f"    (some {c.expr}))\n"
         )
     if c.mode == "res":
         return (
             f"  (fn {fn_name} ((log (Vec i64))) (Res i64 str) !(mut)\n"
             f"{defer_stmt}"
+            f"    (forr __z 1 1 1 (vec_push log 70))\n"  # a loop before the jump (v0.8.4 miscounted after forr)
             f"    (ok {c.expr}))\n"
         )
     if c.mode in ("loop_brk", "loop_cont"):
@@ -521,6 +523,12 @@ def wrap_fn(c: Case, fn_name: str) -> str:
             f"    (var __r 0)\n"
             f"    (while (< __i 2)\n"
             f"      (+= __i 1)\n"
+            f"      (val __v {c.expr})\n"
+            f"      (+= __r __v))\n"
+            f"    (for __j 0 2\n"
+            f"      (val __v {c.expr})\n"
+            f"      (+= __r __v))\n"
+            f"    (forr __k 2 1 -1\n"
             f"      (val __v {c.expr})\n"
             f"      (+= __r __v))\n"
             f"    __r)\n"

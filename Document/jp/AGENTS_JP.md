@@ -37,7 +37,7 @@
 | パス | 役割 |
 |---|---|
 | [README_jp.md](README_jp.md) | 日本語版 README（[English](../../README.md)） |
-| [SPEC_jp.md](SPEC_jp.md) | 日本語版 言語仕様書（対象: v0.8.4）（[English](../../SPEC.md)） |
+| [SPEC_jp.md](SPEC_jp.md) | 日本語版 言語仕様書（対象: v0.8.5）（[English](../../SPEC.md)） |
 | [GUIDE.md](../../GUIDE.md) | Tersel を書くモデル向けの短い手引き（英語）。`tersel guide` が表示する。直したら `python tools/gen_guide.py` を実行して再ビルドする |
 | [01_primes_1000_jp.md](01_primes_1000_jp.md) | 第1回レポート（[English](../01_primes_1000.md)） |
 | [02_pi_10000_jp.md](02_pi_10000_jp.md) | 第2回レポート（[English](../02_pi_10000.md)） |

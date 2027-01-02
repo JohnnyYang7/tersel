@@ -134,7 +134,7 @@ AILANG_MEM_STATS=1 ./tersel run examples/pi_10000_v04.ail
 
 ## リポジトリ構成
 
-- [SPEC_jp.md](SPEC_jp.md) — Tersel 言語仕様書（対象: v0.8.4）（[English](../../SPEC.md)）
+- [SPEC_jp.md](SPEC_jp.md) — Tersel 言語仕様書（対象: v0.8.5）（[English](../../SPEC.md)）
 - [GUIDE.md](../../GUIDE.md) — Tersel を書くモデル向けの短い手引き（英語。`tersel guide`）
 - [AGENTS_JP.md](AGENTS_JP.md) — 開発ルール・設計指針（[English](../../AGENTS.md)）
 - `cpp/` — C++17 リファレンス実装（`ast.hpp`, `parser.hpp`, `typecheck.hpp`, `vm.hpp`, `codegen.hpp`, `ailang.cpp`）

@@ -1,0 +1,39 @@
+(mod test_v085_forr_jump
+  ; v0.8.4: a jump out of, or after, a forr dropped one operand too many in the VM
+  (fn after ((n i64)) (Opt i64)
+    (var s 7)
+    (forr i 3 0 -1 (+= s i))
+    (some (+ s (? (if (> n 0) (some n) (none i64))))))
+  (fn cont ((n i64)) i64
+    (var s 0)
+    (forr i 0 n 1
+      (when (== (% i 2) 0) (continue))
+      (+= s i))
+    s)
+  (fn brk ((v (Vec i64)) (x i64)) i64
+    (var r -1)
+    (forr i (- (len v) 1) 0 -1
+      (when (== (at v i) x) (= r i) (break)))
+    r)
+  (fn find ((v (Vec str)) (x str)) (Opt i64)
+    (var found (none i64))
+    (forr i 0 (- (len v) 1) 1
+      (val w (at v i))
+      (when (== w x) (= found (some i)) (break)))
+    (some (* 10 (? found))))
+  (fn nested ((n i64)) i64
+    (var s 0)
+    (forr i 1 n 1
+      (forr j n 1 -1
+        (when (> j i) (continue))
+        (when (== j 1) (break))
+        (+= s (* i j))))
+    (+ 100 s))
+  (test after_some (after 1) (some 14))
+  (test after_none (after 0) (none i64))
+  (test cont_odd (cont 9) 25)
+  (test brk_last (brk (vec_lit i64 4 5 4) 4) 2)
+  (test brk_none (brk (vec_lit i64 4 5 4) 6) -1)
+  (test find_some (find (vec_lit str "a" "b" "c") "b") (some 10))
+  (test find_none (find (vec_lit str "a") "z") (none i64))
+  (test nested_sum (nested 4) 155))

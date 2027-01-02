@@ -7,6 +7,17 @@ Versions before 1.0 may change the language between minor versions. Full details
 
 Prebuilt binaries are attached to [GitHub Releases](https://github.com/JohnnyYang7/tersel/releases) from v0.7.3 on.
 
+## [0.8.5] - 2027-01-02
+
+Fixes a VM bug that came with 0.8.4. If you use 0.8.4, please upgrade.
+
+### Fixed
+- VM: `break` or `continue` in a `forr`, and `?`, `break` or `continue` at any place after a `forr` in the same function, dropped one value too many from the operand stack. Programs could loop forever, stop with `vector::_M_range_check`, or go wrong in other ways. 0.8.3 and AOT builds are not affected.
+
+### Changed
+- The VM compiler checks that every expression leaves exactly one value, and stops with an internal error otherwise. A mistake of this kind can no longer reach a running program.
+- `tools/jump_fuzz.py` also jumps out of `for` and `forr`, and puts a `forr` before each `?`. It used only `while` before, so it missed this bug.
+
 ## [0.8.4] - 2026-12-31
 
 `?`, `break` and `continue` work at every place in an expression, in the VM and in AOT. Upgrading is recommended: the VM bug in `with` can give wrong results in correct programs.
@@ -197,6 +208,7 @@ First public release.
 - Bytecode VM with a 16-byte `VMVal` and deterministic reference counting (`leaked=0`), and a C++17 AOT compiler (`tersel build`).
 - `StrBuf` / `fmt`, `tersel fmt`.
 
+[0.8.5]: https://github.com/JohnnyYang7/tersel/compare/v0.8.4...v0.8.5
 [0.8.4]: https://github.com/JohnnyYang7/tersel/compare/v0.8.3...v0.8.4
 [0.8.3]: https://github.com/JohnnyYang7/tersel/compare/v0.8.2...v0.8.3
 [0.8.2]: https://github.com/JohnnyYang7/tersel/compare/v0.8.1...v0.8.2

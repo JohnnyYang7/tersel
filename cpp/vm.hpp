@@ -662,7 +662,19 @@ class BytecodeVM {
         }
     }
 
+    // Every expression leaves exactly one value. Jumps out of an expression rely on this count, so a wrong one
+    // would corrupt the stack at run time: stop here instead.
     std::string compile_expr(const JsonValue& expr, CompileCtx& ctx) {
+        const int32_t before = ctx.cur_stack;
+        std::string type = compile_expr_op(expr, ctx);
+        if (ctx.cur_stack != before + 1) {
+            throw std::runtime_error("internal error: operand count after '" + expr.get("op").as_string() + "' is off by " +
+                                     std::to_string(ctx.cur_stack - before - 1));
+        }
+        return type;
+    }
+
+    std::string compile_expr_op(const JsonValue& expr, CompileCtx& ctx) {
         const std::string& op = expr.get("op").as_string();
 
         if (op == "void_lit") {
@@ -986,6 +998,7 @@ class BytecodeVM {
                 ctx.emit(OpCode::LOAD_LOCAL, iend);
                 ctx.emit(OpCode::LTE_I);
                 size_t jcmp_done = ctx.emit(OpCode::JUMP, 0);
+                --ctx.cur_stack;  // the result of the other comparison is not on the stack here
                 ctx.func.code[jneg].a = static_cast<uint32_t>(ctx.func.code.size());
                 ctx.emit(OpCode::LOAD_LOCAL, ivar);
                 ctx.emit(OpCode::LOAD_LOCAL, iend);

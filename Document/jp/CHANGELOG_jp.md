@@ -7,6 +7,17 @@ Tersel の主な変更をここに記録します。形式は [Keep a Changelog]
 
 v0.7.3 からは、ビルド済みのバイナリを [GitHub Releases](https://github.com/JohnnyYang7/tersel/releases) に添付しています。
 
+## [0.8.5] - 2027-01-02
+
+0.8.4 で入った VM の不具合を直しました。0.8.4 を使っている場合は更新してください。
+
+### 修正
+- VM: `forr` の中の `break`・`continue` と、同じ関数で `forr` より後ろにある `?`・`break`・`continue` が、オペランドスタックの値を 1 つ余分に捨てていました。プログラムが終わらない、`vector::_M_range_check` で止まる、などが起きます。0.8.3 と AOT ビルドでは起きません。
+
+### 変更
+- VM のコンパイラは、どの式もちょうど 1 つの値を残すことを確かめ、違えば内部エラーで止まります。同じ種類の誤りが、実行中のプログラムに届くことはなくなりました。
+- `tools/jump_fuzz.py` が、`for` と `forr` からの脱出も試し、`?` の前に `forr` を置くようになりました。これまでは `while` だけで、この不具合を見逃していました。
+
 ## [0.8.4] - 2026-12-31
 
 `?`・`break`・`continue` が、VM でも AOT でも式のどこにでも書けるようになった。更新を勧める: VM の `with` の不具合は、正しいプログラムの答えを変えることがある。
@@ -197,6 +208,7 @@ repairbench（LLM によるコード生成と修正の往復、Python と Tersel
 - 16 バイトの `VMVal` と決定論的な参照カウント（`leaked=0`）のバイトコード VM と、C++17 の AOT コンパイラ（`tersel build`）。
 - `StrBuf` / `fmt`、`tersel fmt`。
 
+[0.8.5]: https://github.com/JohnnyYang7/tersel/compare/v0.8.4...v0.8.5
 [0.8.4]: https://github.com/JohnnyYang7/tersel/compare/v0.8.3...v0.8.4
 [0.8.3]: https://github.com/JohnnyYang7/tersel/compare/v0.8.2...v0.8.3
 [0.8.2]: https://github.com/JohnnyYang7/tersel/compare/v0.8.1...v0.8.2

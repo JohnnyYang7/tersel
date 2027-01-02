@@ -1,6 +1,6 @@
 # Tersel Language Specification
 
-Target: v0.8.4
+Target: v0.8.5
 
 English | [日本語](Document/jp/SPEC_jp.md)
 
